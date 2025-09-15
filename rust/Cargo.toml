@@ -1,0 +1,35 @@
+[package]
+name = "ultrasafe-rs"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Enable HTTP/3 server based on quinn+h3
+h3 = ["quinn", "h3", "h3-quinn", "rcgen", "rustls"]
+
+[dependencies]
+tokio = { version = "1.39", features = ["rt-multi-thread", "macros", "time", "signal"] }
+axum = { version = "0.7", features = ["macros", "ws", "http2", "json"] }
+hyper = { version = "1.4", features = ["full"] }
+tower = "0.4"
+tower-http = { version = "0.5", features = ["trace"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures = "0.3"
+bytes = "1.6"
+once_cell = "1.19"
+rand = "0.8"
+regex = "1.10"
+uuid = { version = "1.8", features = ["v4"] }
+
+# Optional HTTP/3 / TLS pieces (only compiled with feature = "h3")
+quinn = { version = "0.10", optional = true }
+h3 = { package = "h3", version = "0.0.40", optional = true }
+h3-quinn = { version = "0.0.40", optional = true }
+rcgen = { version = "0.12", optional = true }
+rustls = { version = "0.21", features = ["ring"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1.39", features = ["rt-multi-thread", "macros", "time", "signal"] }
+
