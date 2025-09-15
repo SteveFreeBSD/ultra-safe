@@ -3,42 +3,62 @@ UltraSafe — Local Hacking Mini‑Game
 
 Overview
 --------
-- Server: Python stdlib SSE server in `server/`, binds `192.168.122.1:8088` only.
-- Client: React app in `web/` (Vite). Subscribes to SSE, shows safe UI, keypad, live counters, top IPs, scrolling event log.
-- No external Python packages, no DB. In‑memory only. React has optional Tailwind‑style classes but works fine with bundled CSS.
+- Server: Python stdlib SSE server in `server/`, default bind `0.0.0.0:8088` (configurable via `ULTRASAFE_HOST`/`ULTRASAFE_PORT`).
+- Client: React app in `web/` (Vite). Subscribes to SSE, shows safe UI, keypad, live counters, top IPs, vectors, methods, and scrolling event log.
+- No DB. Optional WebSocket requires the `websockets` package; everything else is stdlib.
 
 Run The Server
 --------------
 - Requires Python 3.9+.
-- Binds to `192.168.122.1:8088` as requested.
+- Bind config: `ULTRASAFE_HOST` (default `0.0.0.0`), `ULTRASAFE_PORT` (default `8088`).
 
 Commands:
 
 ```bash
 cd server
 python3 server.py
+# or
+ULTRASAFE_HOST=127.0.0.1 ULTRASAFE_PORT=8088 python3 server.py
 ```
 
-Endpoints (no new deps, memory only):
+Endpoints (memory only):
 - `GET /sse` — Server‑Sent Events stream.
-- `POST /event` (alias: `POST /attack`) — Ingest event JSON: `{ ip?: string, ok: boolean, msg: string }`.
-- `GET /stats` — JSON summary with: `attempts_total`, `success_total`, `unique_ips`, `top_ips` (top 10). Also includes `recent` for the UI.
-- `GET /reset` — Clear in‑memory state.
+- `POST /event` (alias: `POST /attack`) — Ingest attempt JSON: `{ ip?: string, msg: string }`.
+- `POST /graphql` — Minimal GraphQL mutation: `mutation { crack(pin:"1234") { ok round cracked locked } }`.
+- `GET /stats` — Summary with totals, uniques, `top_ips`, `top_vectors`, `top_methods`, `recent`.
+- `GET /reset` — Clear in‑memory state (add `?full=1` for full wipe).
 - `GET /health` — Basic health probe.
 - `POST /simulate` — Optional. Generate synthetic events: `{count: 50}`.
 
 Quick test from Kali or host:
 
 ```bash
-curl -N http://192.168.122.1:8088/sse
+curl -N http://127.0.0.1:8088/sse
 
-curl -i -X POST http://192.168.122.1:8088/attack \
+curl -i -X POST http://127.0.0.1:8088/attack \
   -H 'Content-Type: application/json' \
-  -d '{"ok":false,"msg":"PIN 0000"}'
+  -d '{"msg":"0000"}'
 # Response: 204 No Content on success
 
-curl -X POST http://192.168.122.1:8088/simulate -H 'Content-Type: application/json' -d '{"count": 25}'
+curl -X POST http://127.0.0.1:8088/simulate -H 'Content-Type: application/json' -d '{"count": 25}'
 ```
+
+Modern channels
+---------------
+- WebSocket (optional):
+  - Install: `pip install websockets`
+  - Env (optional): `ULTRASAFE_WS_HOST` (default `ULTRASAFE_HOST`), `ULTRASAFE_WS_PORT` (default `8090`)
+  - Try:
+    ```bash
+    websocat ws://127.0.0.1:8090/ws
+    {"msg":"1337"}
+    ```
+- GraphQL:
+  ```bash
+  curl -s -X POST http://127.0.0.1:8088/graphql \
+    -H 'Content-Type: application/json' \
+    -d '{"query":"mutation { crack(pin:\"1337\") { ok round cracked locked } }"}'
+  ```
 
 Run The Web App
 ---------------
