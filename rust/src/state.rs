@@ -9,6 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use dashmap::DashMap;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -388,6 +389,32 @@ impl GameMetrics {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitBreakerState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+#[derive(Debug, Clone)]
+pub struct CircuitBreaker {
+    pub state: CircuitBreakerState,
+    pub consecutive_failures: u32,
+    pub last_failure_ts: i64,
+    pub open_until: i64,
+}
+
+impl Default for CircuitBreaker {
+    fn default() -> Self {
+        Self {
+            state: CircuitBreakerState::Closed,
+            consecutive_failures: 0,
+            last_failure_ts: 0,
+            open_until: 0,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct GameState {
     pub round: u64,
@@ -397,7 +424,7 @@ pub struct GameState {
 
     pub attempts_total: u64,
     pub success_total: u64,
-    pub by_ip: HashMap<String, u64>,
+    pub by_ip: DashMap<String, u64>,
     pub by_msg: HashMap<String, u64>,
     pub by_method: HashMap<String, u64>,
     pub events: VecDeque<Event>, // capped 1000
@@ -409,6 +436,7 @@ pub struct GameState {
     pub next_id: u64,
     pub bayes_space: Option<BayesSpace>,
     pub bayes_rate_window: VecDeque<i64>,
+    pub circuit_breaker: CircuitBreaker,
 }
 
 #[derive(Clone)]
@@ -510,7 +538,10 @@ impl App {
         // Announce round
         let payload = serde_json::json!({ "type":"round", "ts": now_ts(), "data": {"round": round_no, "pin_len": pin_len} });
         if let Some(json) = serialize_json(&payload, "round event") {
-            let _ = self.tx.send(SseFrame { event: "round", json });
+            let _ = self.tx.send(SseFrame {
+                event: "round",
+                json,
+            });
         }
         info!(round = round_no, pin_len, "round armed");
     }
@@ -518,8 +549,11 @@ impl App {
     pub async fn stats_json(&self) -> serde_json::Value {
         let st = self.state.read().await;
         // top lists
-        let mut top_ips: Vec<(String, u64)> =
-            st.by_ip.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let mut top_ips: Vec<(String, u64)> = st
+            .by_ip
+            .iter()
+            .map(|e| (e.key().clone(), *e.value()))
+            .collect();
         top_ips.sort_by(|a, b| b.1.cmp(&a.1));
         top_ips.truncate(10);
         let mut top_vecs: Vec<(String, u64)> =
@@ -590,7 +624,10 @@ impl App {
         let snap = self.stats_json().await;
         let payload = serde_json::json!({"type":"stats","ts": now_ts(),"data": snap});
         if let Some(json) = serialize_json(&payload, "stats event") {
-            let _ = self.tx.send(SseFrame { event: "stats", json });
+            let _ = self.tx.send(SseFrame {
+                event: "stats",
+                json,
+            });
         }
     }
 
@@ -648,19 +685,34 @@ impl App {
     ) -> GuessResponse {
         let now = now_ts();
         let metrics = self.metrics.clone();
-        let snapshot = {
-            let st = self.state.read().await;
-            (
-                st.round,
-                st.secret_pin.clone(),
-                st.secret_pin.len().max(1),
-                st.lock_until,
-                st.cracked,
-            )
-        };
-        let (round, secret_pin, pin_len, lock_until, cracked_before) = snapshot;
-        let locked = lock_until > 0 && now < lock_until;
+        let mut st = self.state.write().await;
+
+        let round = st.round;
+        let secret_pin = st.secret_pin.clone();
+        let pin_len = secret_pin.len().max(1);
+        let cracked_before = st.cracked;
         let msg = normalize_msg(&raw_msg, pin_len);
+
+        if st.circuit_breaker.state == CircuitBreakerState::Open {
+            if now < st.circuit_breaker.open_until {
+                return GuessResponse {
+                    ok: false,
+                    msg: msg.clone(),
+                    round,
+                    cracked: cracked_before,
+                    locked: true,
+                    too_low: None,
+                    too_high: None,
+                    bulls: None,
+                    cows: None,
+                };
+            } else {
+                st.circuit_breaker.state = CircuitBreakerState::Closed;
+                st.circuit_breaker.consecutive_failures = 0;
+            }
+        }
+
+        let locked = st.lock_until > 0 && now < st.lock_until;
 
         let mut response = GuessResponse {
             ok: false,
@@ -675,31 +727,27 @@ impl App {
         };
 
         if locked {
-            let event = {
-                let mut st = self.state.write().await;
-                st.next_id += 1;
-                let evt = Event {
-                    id: st.next_id,
-                    ts: now,
-                    ip: ip.clone(),
-                    ok: false,
-                    msg: msg.clone(),
-                    ua,
-                    method: method.to_string(),
-                    proto: proto.to_string(),
-                    port,
-                    blocked: true,
-                    too_low: None,
-                    too_high: None,
-                    bulls: None,
-                    cows: None,
-                };
-                record_event(&mut *st, &evt);
-                evt
+            st.next_id += 1;
+            let evt = Event {
+                id: st.next_id,
+                ts: now,
+                ip: ip.clone(),
+                ok: false,
+                msg: msg.clone(),
+                ua,
+                method: method.to_string(),
+                proto: proto.to_string(),
+                port,
+                blocked: true,
+                too_low: None,
+                too_high: None,
+                bulls: None,
+                cows: None,
             };
-            self.publish_message(event.clone()).await;
+            record_event(&mut *st, &evt);
+            let _ = self.publish_message(evt.clone()).await;
             #[cfg(feature = "persistence_sqlite")]
-            self.persist_attempt(&event, &response);
+            self.persist_attempt(&evt, &response, &mut st);
             return response;
         }
 
@@ -738,75 +786,74 @@ impl App {
         let mut first_win = false;
         let mut bayes_snapshot: Option<(u32, f64)> = None;
 
-        let event = {
-            let mut st = self.state.write().await;
-            let ok = msg == format!("PIN {}", st.secret_pin);
-            st.next_id += 1;
-            let evt = Event {
-                id: st.next_id,
-                ts: now,
-                ip: ip.clone(),
-                ok,
-                msg: msg.clone(),
-                ua: ua.clone(),
-                method: method.to_string(),
-                proto: proto.to_string(),
-                port,
-                blocked: false,
-                too_low: response.too_low,
-                too_high: response.too_high,
-                bulls: response.bulls,
-                cows: response.cows,
-            };
-            record_event(&mut *st, &evt);
-            if st.traps.contains(&evt.msg) {
-                trap_payload = Some(
-                    serde_json::json!({"type":"trap","ts": now, "data": {"ip": ip.clone(), "msg": msg.clone()}}),
-                );
-            }
-
-            if let Some(space) = st.bayes_space.as_mut() {
-                if let Some(digits) = pin_digits(&msg) {
-                    space.apply(digits, &response, now);
-                    bayes_snapshot = Some((space.remaining, space.entropy_bits()));
-                }
-            }
-
-            if ok && !st.cracked {
-                st.cracked = true;
-                attempts_to_solve = st.attempts_total;
-                st.winner = Some(Winner {
-                    ip: ip.clone(),
-                    ts: now,
-                    attempts: attempts_to_solve,
-                });
-                let rec = st.leaderboard.entry(ip.clone()).or_default();
-                rec.wins += 1;
-                if rec
-                    .best_attempts
-                    .map(|b| attempts_to_solve < b)
-                    .unwrap_or(true)
-                {
-                    rec.best_attempts = Some(attempts_to_solve);
-                }
-                rec.last_win_ts = now;
-                first_win = true;
-                winner_ip = Some(ip.clone());
-            }
-
-            response.ok = ok;
-            response.cracked = st.cracked;
-            response.round = st.round;
-            evt
+        let ok = msg == format!("PIN {}", st.secret_pin);
+        st.next_id += 1;
+        let evt = Event {
+            id: st.next_id,
+            ts: now,
+            ip: ip.clone(),
+            ok,
+            msg: msg.clone(),
+            ua: ua.clone(),
+            method: method.to_string(),
+            proto: proto.to_string(),
+            port,
+            blocked: false,
+            too_low: response.too_low,
+            too_high: response.too_high,
+            bulls: response.bulls,
+            cows: response.cows,
         };
+        record_event(&mut *st, &evt);
+        if st.traps.contains(&evt.msg) {
+            trap_payload = Some(
+                serde_json::json!({"type":"trap","ts": now, "data": {"ip": ip.clone(), "msg": msg.clone()}}),
+            );
+        }
 
-        if let Some(trap) = trap_payload {
-            if let Some(json) = serialize_json(&trap, "trap event") {
-                let _ = self.tx.send(SseFrame { event: "trap", json });
+        if let Some(space) = st.bayes_space.as_mut() {
+            if let Some(digits) = pin_digits(&msg) {
+                space.apply(digits, &response, now);
+                bayes_snapshot = Some((space.remaining, space.entropy_bits()));
             }
         }
 
-        self.publish_message(event.clone()).await;
+        if ok && !st.cracked {
+            st.cracked = true;
+            attempts_to_solve = st.attempts_total;
+            st.winner = Some(Winner {
+                ip: ip.clone(),
+                ts: now,
+                attempts: attempts_to_solve,
+            });
+            let rec = st.leaderboard.entry(ip.clone()).or_default();
+            rec.wins += 1;
+            if rec
+                .best_attempts
+                .map(|b| attempts_to_solve < b)
+                .unwrap_or(true)
+            {
+                rec.best_attempts = Some(attempts_to_solve);
+            }
+            rec.last_win_ts = now;
+            first_win = true;
+            winner_ip = Some(ip.clone());
+        }
+
+        response.ok = ok;
+        response.cracked = st.cracked;
+        response.round = st.round;
+
+        if let Some(trap) = trap_payload {
+            if let Some(json) = serialize_json(&trap, "trap event") {
+                let _ = self.tx.send(SseFrame {
+                    event: "trap",
+                    json,
+                });
+            }
+        }
+
+        let _ = self.publish_message(evt.clone()).await;
 
         if let Some(metrics) = &metrics {
             let (remaining, entropy) = bayes_snapshot
@@ -815,11 +862,14 @@ impl App {
             metrics.observe_guess(round, remaining, entropy);
         }
 
-        let until = self.increment_rate_and_maybe_lock(now).await;
+        let until = self.increment_rate_and_maybe_lock(&mut st, now);
         if until > 0 {
             let ld = serde_json::json!({"type":"lockdown","ts": now, "data": {"until": until}});
             if let Some(json) = serialize_json(&ld, "lockdown event") {
-                let _ = self.tx.send(SseFrame { event: "lockdown", json });
+                let _ = self.tx.send(SseFrame {
+                    event: "lockdown",
+                    json,
+                });
             }
             if let Some(metrics) = &metrics {
                 metrics.observe_lock();
@@ -840,16 +890,16 @@ impl App {
             });
         }
 
-        response.locked = false;
+        response.locked = response.locked || st.lock_until > now;
 
         #[cfg(feature = "persistence_sqlite")]
-        self.persist_attempt(&event, &response);
+        self.persist_attempt(&evt, &response, &mut st);
 
         response
     }
 
     #[cfg(feature = "persistence_sqlite")]
-    fn persist_attempt(&self, evt: &Event, resp: &GuessResponse) {
+    fn persist_attempt(&self, evt: &Event, resp: &GuessResponse, st: &mut GameState) {
         if let Some(store) = &self.store {
             let record = AttemptRecord {
                 id: evt.id,
@@ -870,6 +920,14 @@ impl App {
             };
             if let Err(err) = store.record_attempt(&record) {
                 error!(attempt_id = evt.id, ?err, "failed to persist attempt");
+                st.circuit_breaker.consecutive_failures += 1;
+                if st.circuit_breaker.consecutive_failures > 5 {
+                    st.circuit_breaker.state = CircuitBreakerState::Open;
+                    st.circuit_breaker.open_until = now_ts() + 30;
+                }
+            } else {
+                st.circuit_breaker.consecutive_failures = 0;
+                st.circuit_breaker.state = CircuitBreakerState::Closed;
             }
         }
     }
@@ -877,12 +935,14 @@ impl App {
     async fn publish_message(&self, evt: Event) {
         let payload = serde_json::json!({"type":"attack","ts": evt.ts, "data": evt});
         if let Some(json) = serialize_json(&payload, "attack event") {
-            let _ = self.tx.send(SseFrame { event: "message", json });
+            let _ = self.tx.send(SseFrame {
+                event: "message",
+                json,
+            });
         }
     }
 
-    pub async fn increment_rate_and_maybe_lock(&self, now: i64) -> i64 {
-        let mut st = self.state.write().await;
+    pub fn increment_rate_and_maybe_lock(&self, st: &mut GameState, now: i64) -> i64 {
         st.rate_window.push_back(now);
         let cutoff = now - self.cfg.lock_window;
         while let Some(&t) = st.rate_window.front() {
@@ -906,7 +966,7 @@ fn record_event(st: &mut GameState, evt: &Event) {
     if evt.ok {
         st.success_total += 1;
     }
-    *st.by_ip.entry(evt.ip.clone()).or_insert(0) += 1;
+    *st.by_ip.entry(evt.ip.clone()).or_default() += 1;
     *st.by_msg.entry(evt.msg.clone()).or_insert(0) += 1;
     *st.by_method.entry(evt.method.clone()).or_insert(0) += 1;
     st.events.push_front(evt.clone());
@@ -1213,5 +1273,40 @@ mod tests {
         app.start_round().await;
         let metrics = app.gather_metrics();
         assert!(metrics.is_some());
+    }
+
+    #[tokio::test]
+    async fn rate_limiter_locks_out_bursts() {
+        let mut cfg = test_config("123456", false, false);
+        cfg.lock_threshold = 10;
+        cfg.lock_duration = 5;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        for _ in 0..9 {
+            let resp = app
+                .process_attempt(
+                    "3.3.3.3".to_string(),
+                    "000000".to_string(),
+                    "TEST",
+                    None,
+                    "HTTP/1.1",
+                    Some(8088),
+                )
+                .await;
+            assert!(!resp.locked);
+        }
+
+        let resp = app
+            .process_attempt(
+                "3.3.3.3".to_string(),
+                "000000".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert!(resp.locked);
     }
 }
