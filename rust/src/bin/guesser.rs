@@ -1,9 +1,10 @@
+use clap::Parser;
 use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde::Deserialize;
+use std::io::{self, Write};
 use std::{
     collections::HashSet,
-    env,
     error::Error,
     process,
     str::FromStr,
@@ -13,15 +14,14 @@ use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-#[path = "../guesser.rs"]
-mod guesser;
+#[path = "../guesser.rs"] mod guesser;
 
 use guesser::{CandidateSpace, Feedback, GuessResponse, StatsSnapshot, StrategyKind};
 
 const DEFAULT_URL: &str = "http://127.0.0.1:8088/event";
 const DEFAULT_TRAPS: &str = "000000,123456,111111";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum MethodKind {
     Http,
 }
@@ -37,154 +37,50 @@ impl FromStr for MethodKind {
     }
 }
 
+#[derive(Parser, Debug)]
+#[command(author, version, about = "Rust UltraSafe guesser", long_about = None)]
 struct Args {
+    #[arg(long, default_value_t = String::from(DEFAULT_URL), help = "Submission endpoint")]
     url: String,
+
+    #[arg(long, value_enum, default_value_t = MethodKind::Http, help = "Method")]
     method: MethodKind,
+
+    #[arg(long, value_enum, default_value_t = StrategyKind::Binary, help = "Strategy")]
     strategy: StrategyKind,
+
+    #[arg(long, default_value_t = 8.0, help = "Requests per second throttle")]
     rate: f64,
+
+    #[arg(long, default_value_t = 256, help = "Stop after N guesses")]
     max_guesses: usize,
+
+    #[arg(long, help = "Override pin length (fetch /stats otherwise)")]
     pin_len_override: Option<usize>,
+
+    #[arg(long, help = "IP override when submitting guesses")]
     ip_override: Option<String>,
-    traps: HashSet<u32>,
-    quiet: bool,
-    lock_sleep: Duration,
-    bayes_url: Option<String>,
+
+    #[arg(long, default_value_t = String::from(DEFAULT_TRAPS), help = "Comma-separated trap PINs")]
+    traps: String,
+
+    #[arg(long, default_value_t = 1000, help = "Sleep between locked responses (ms)")]
+    lock_sleep_ms: u64,
+
+    #[arg(long, help = "Bearer token for /bayes-update (optional)")]
     bayes_token: Option<String>,
+
+    #[arg(long, help = "Override /bayes-update URL (default derived from --url)")]
+    bayes_url: Option<String>,
+
+    #[arg(long, help = "Override SSE stream URL (default derived from --url)")]
     sse_url: Option<String>,
-}
 
-fn print_usage() {
-    eprintln!("Rust UltraSafe guesser");
-    eprintln!("Usage: cargo run --bin guesser -- [flags]\n");
-    eprintln!("Flags:");
-    eprintln!("  --url <u>           Submission endpoint (default {DEFAULT_URL})");
-    eprintln!("  --method <m>       Method: http (default)");
-    eprintln!("  --strategy <s>     Strategy: binary|sequential|random (default binary)");
-    eprintln!("  --rate <r>         Requests per second throttle (default 8.0)");
-    eprintln!("  --max-guesses <n>  Stop after N guesses (default 256)");
-    eprintln!("  --pin-len <n>      Override pin length (fetch /stats otherwise)");
-    eprintln!("  --ip <addr>        IP override when submitting guesses");
-    eprintln!("  --traps <list>     Comma-separated trap PINs (default common traps)");
-    eprintln!("  --lock-sleep-ms <n>Sleep between locked responses (default 1000)");
-    eprintln!("  --bayes-token <t>  Bearer token for /bayes-update (optional)");
-    eprintln!("  --bayes-url <u>    Override /bayes-update URL (default derived from --url)");
-    eprintln!("  --sse-url <u>      Override SSE stream URL (default derived from --url)");
-    eprintln!("  --quiet            Less verbose logging");
-    eprintln!("  -h, --help         Show this help message");
-}
+    #[arg(long, help = "Interactive CLI pruning mode")]
+    cli_mode: bool,
 
-fn parse_args() -> Result<Args, String> {
-    let mut args = env::args().skip(1);
-    let mut config = Args {
-        url: DEFAULT_URL.to_string(),
-        method: MethodKind::Http,
-        strategy: StrategyKind::Binary,
-        rate: 8.0,
-        max_guesses: 256,
-        pin_len_override: None,
-        ip_override: None,
-        traps: parse_trap_list(DEFAULT_TRAPS, None),
-        quiet: false,
-        lock_sleep: Duration::from_millis(1000),
-        bayes_url: None,
-        bayes_token: None,
-        sse_url: None,
-    };
-
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--url" => {
-                config.url = args
-                    .next()
-                    .ok_or_else(|| "expected value after --url".to_string())?;
-            }
-            "--method" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "expected value after --method".to_string())?;
-                config.method = MethodKind::from_str(&value)?;
-            }
-            "--strategy" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "expected value after --strategy".to_string())?;
-                config.strategy = StrategyKind::from_str(&value)?;
-            }
-            "--rate" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "expected value after --rate".to_string())?;
-                config.rate = value
-                    .parse::<f64>()
-                    .map_err(|e| format!("invalid rate {value}: {e}"))?;
-            }
-            "--max-guesses" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "expected value after --max-guesses".to_string())?;
-                config.max_guesses = value
-                    .parse::<usize>()
-                    .map_err(|e| format!("invalid max-guesses {value}: {e}"))?;
-            }
-            "--pin-len" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "expected value after --pin-len".to_string())?;
-                config.pin_len_override = Some(
-                    value
-                        .parse::<usize>()
-                        .map_err(|e| format!("invalid pin length {value}: {e}"))?,
-                );
-            }
-            "--ip" => {
-                config.ip_override = Some(
-                    args.next()
-                        .ok_or_else(|| "expected value after --ip".to_string())?,
-                );
-            }
-            "--traps" => {
-                let raw = args
-                    .next()
-                    .ok_or_else(|| "expected value after --traps".to_string())?;
-                config.traps = parse_trap_list(&raw, config.pin_len_override);
-            }
-            "--quiet" => config.quiet = true,
-            "--lock-sleep-ms" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| "expected value after --lock-sleep-ms".to_string())?;
-                let ms: u64 = value
-                    .parse()
-                    .map_err(|e| format!("invalid lock sleep {value}: {e}"))?;
-                config.lock_sleep = Duration::from_millis(ms);
-            }
-            "--bayes-url" => {
-                config.bayes_url = Some(
-                    args.next()
-                        .ok_or_else(|| "expected value after --bayes-url".to_string())?,
-                );
-            }
-            "--bayes-token" => {
-                config.bayes_token = Some(
-                    args.next()
-                        .ok_or_else(|| "expected value after --bayes-token".to_string())?,
-                );
-            }
-            "--sse-url" => {
-                config.sse_url = Some(
-                    args.next()
-                        .ok_or_else(|| "expected value after --sse-url".to_string())?,
-                );
-            }
-            "-h" | "--help" => {
-                print_usage();
-                process::exit(0);
-            }
-            other => return Err(format!("unknown argument '{other}'")),
-        }
-    }
-
-    Ok(config)
+    #[arg(long, help = "Less verbose logging")]
+    quiet: bool,
 }
 
 fn parse_trap_list(raw: &str, pin_len: Option<usize>) -> HashSet<u32> {
@@ -229,10 +125,12 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let args = parse_args().map_err(|e| {
-        print_usage();
-        e
-    })?;
+    let args = Args::parse();
+
+    if args.cli_mode {
+        init_tracing(args.quiet);
+        return run_cli(&args);
+    }
 
     if args.rate <= 0.0 {
         return Err("rate must be positive".into());
@@ -260,7 +158,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         },
     };
 
-    let trap_seed = args.traps.clone();
+    let trap_seed = parse_trap_list(&args.traps, Some(pin_len));
     let traps = normalize_traps(trap_seed.clone(), pin_len);
     let mut space = CandidateSpace::new(pin_len, args.strategy, traps);
 
@@ -276,6 +174,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let delay = Duration::from_secs_f64(1.0 / args.rate);
     let mut attempt = 0usize;
     let mut last_guess_time = Instant::now() - delay;
+    let lock_sleep = Duration::from_millis(args.lock_sleep_ms);
 
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let mut sse_handle = spawn_sse_listener(sse_url.clone(), event_tx);
@@ -327,14 +226,23 @@ async fn run() -> Result<(), Box<dyn Error>> {
             submit_guess(&client, &submit_url, &guess, args.ip_override.as_deref()).await?;
 
         if feedback.locked {
-            warn!(sleep_ms = args.lock_sleep.as_millis() as u64, "server locked; backing off");
-            sleep(args.lock_sleep).await;
+            warn!(
+                sleep_ms = lock_sleep.as_millis(),
+                "server locked; backing off"
+            );
+            sleep(lock_sleep).await;
             continue;
         }
 
         attempt += 1;
 
-        let guess_value = guess.parse::<u32>().unwrap_or(0);
+        let guess_value = match guess.parse::<u32>() {
+            Ok(val) => val,
+            Err(e) => {
+                error!(error = %e, "failed to parse guess into u32");
+                continue;
+            }
+        };
         space.apply_feedback(guess_value, &feedback);
 
         if feedback.ok {
@@ -343,7 +251,11 @@ async fn run() -> Result<(), Box<dyn Error>> {
         }
 
         if let Some(ref hl) = feedback.higher_lower {
-            info!(too_low = hl.too_low, too_high = hl.too_high, "higher/lower feedback");
+            info!(
+                too_low = hl.too_low,
+                too_high = hl.too_high,
+                "higher/lower feedback"
+            );
         }
         if let Some(ref bc) = feedback.bulls_cows {
             info!(bulls = bc.bulls, cows = bc.cows, "bulls/cows feedback");
@@ -370,6 +282,162 @@ async fn run() -> Result<(), Box<dyn Error>> {
     }
     Ok(())
 }
+
+fn run_cli(args: &Args) -> Result<(), Box<dyn Error>> {
+    let pin_len = match args.pin_len_override {
+        Some(len) => len,
+        None => {
+            eprintln!("--pin-len is required for CLI mode");
+            process::exit(1);
+        }
+    };
+
+    let traps = parse_trap_list(&args.traps, Some(pin_len));
+    let mut space = CandidateSpace::new(pin_len, args.strategy, traps);
+
+    info!(
+        pin_len,
+        strategy = %args.strategy,
+        initial_candidates = space.count(),
+        "starting interactive CLI session"
+    );
+
+    let mut input_buf = String::new();
+    loop {
+        print!("> ");
+        io::stdout().flush()?;
+        input_buf.clear();
+        io::stdin().read_line(&mut input_buf)?;
+
+        let line = input_buf.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let cmd = parts[0];
+
+        match cmd {
+            "guess" => {
+                let guess = match space.select_next() {
+                    Some(g) => g,
+                    None => {
+                        warn!("candidate space exhausted");
+                        continue;
+                    }
+                };
+                println!("{guess}");
+            }
+            "feedback" => {
+                if parts.len() < 3 {
+                    warn!("usage: feedback <guess> <feedback>");
+                    warn!("  feedback examples:");
+                    warn!("    feedback 123456 ok");
+                    warn!("    feedback 123456 locked");
+                    warn!("    feedback 123456 h (too high)");
+                    warn!("    feedback 123456 l (too low)");
+                    warn!("    feedback 123456 1b2c (1 bull, 2 cows)");
+                    continue;
+                }
+                let guess_str = parts[1];
+                let feedback_str = parts[2];
+
+                let guess_val = match guess_str.parse::<u32>() {
+                    Ok(val) => val,
+                    Err(_) => {
+                        warn!("invalid guess value: {guess_str}");
+                        continue;
+                    }
+                };
+
+                let feedback = match feedback_str {
+                    "ok" => Feedback {
+                        ok: true,
+                        ..Default::default()
+                    },
+                    "locked" => Feedback {
+                        locked: true,
+                        ..Default::default()
+                    },
+                    "h" => Feedback {
+                        higher_lower: Some(guesser::HigherLowerHint {
+                            too_high: Some(true),
+                            too_low: Some(false),
+                        }),
+                        ..Default::default()
+                    },
+                    "l" => Feedback {
+                        higher_lower: Some(guesser::HigherLowerHint {
+                            too_high: Some(false),
+                            too_low: Some(true),
+                        }),
+                        ..Default::default()
+                    },
+                    fb_str => {
+                        if fb_str.contains('b') || fb_str.contains('c') {
+                            let (bulls, cows) = parse_cli_bulls_cows(fb_str);
+                            if bulls.is_none() && cows.is_none() {
+                                warn!("invalid bulls/cows feedback: {}", fb_str);
+                                continue;
+                            }
+                            Feedback {
+                                bulls_cows: Some(guesser::BullsCowsHint {
+                                    bulls,
+                                    cows,
+                                }),
+                                ..Default::default()
+                            }
+                        } else {
+                            warn!("unknown feedback type: {}", fb_str);
+                            continue;
+                        }
+                    }
+                };
+
+                space.apply_feedback(guess_val, &feedback);
+                info!(remaining = space.count(), "candidate pool updated");
+            }
+            "count" => {
+                println!("{}", space.count());
+            }
+            "exit" | "quit" => {
+                break;
+            }
+            _ => {
+                warn!("unknown command: {cmd}");
+                warn!("available commands: guess, feedback, count, exit");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn parse_cli_bulls_cows(s: &str) -> (Option<u8>, Option<u8>) {
+    let s = s.to_lowercase();
+    let mut bulls = None;
+    let mut cows = None;
+
+    if let Some(b_idx) = s.find('b') {
+        if let Ok(b) = s[..b_idx].parse::<u8>() {
+            bulls = Some(b);
+        }
+    }
+
+    if let Some(c_idx) = s.find('c') {
+        let start = if let Some(b_idx) = s.find('b') {
+            b_idx + 1
+        } else {
+            0
+        };
+        if let Ok(c) = s[start..c_idx].parse::<u8>() {
+            cows = Some(c);
+        }
+    }
+
+    (bulls, cows)
+}
+
 
 fn normalize_urls(url: &str) -> (String, String) {
     if url.ends_with("/event") || url.ends_with("/attack") {
@@ -419,12 +487,13 @@ async fn submit_guess(
     match resp.status() {
         StatusCode::NO_CONTENT => Ok(Feedback::legacy()),
         StatusCode::OK => {
-            let body: GuessResponse = resp.json().await?;
+            let body = resp.json::<GuessResponse>().await?;
             Ok(Feedback::from_response(body))
         }
         StatusCode::TOO_MANY_REQUESTS => {
+            let body_text = resp.text().await.unwrap_or_default();
             let body: AttemptResponse =
-                resp.json().await.unwrap_or(AttemptResponse { error: None });
+                serde_json::from_str(&body_text).unwrap_or(AttemptResponse { error: None });
             Err(format!(
                 "rate limited: {}",
                 body.error.unwrap_or_else(|| "too_many_requests".into())
@@ -461,19 +530,31 @@ fn spawn_sse_listener(
 }
 
 async fn sse_loop(url: &str, tx: mpsc::UnboundedSender<StreamEvent>) -> Result<(), Box<dyn Error>> {
+    let mut retry_delay = Duration::from_secs(1);
+    let max_retry_delay = Duration::from_secs(60);
+
     loop {
         match reqwest::get(url).await {
             Ok(response) => {
                 if !response.status().is_success() {
-                    sleep(Duration::from_secs(1)).await;
+                    warn!(status = %response.status(), "sse stream failed, retrying...");
+                    sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(max_retry_delay);
                     continue;
                 }
+
+                info!("sse stream connected");
+                retry_delay = Duration::from_secs(1); // Reset delay on successful connection
                 let mut stream = response.bytes_stream();
                 let mut event = String::new();
+
                 while let Some(chunk) = stream.next().await {
                     let chunk = match chunk {
                         Ok(c) => c,
-                        Err(_) => break,
+                        Err(e) => {
+                            warn!(error = %e, "sse chunk error, reconnecting...");
+                            break;
+                        }
                     };
                     if let Ok(text) = std::str::from_utf8(&chunk) {
                         for line in text.split('\n') {
@@ -487,10 +568,11 @@ async fn sse_loop(url: &str, tx: mpsc::UnboundedSender<StreamEvent>) -> Result<(
                 }
             }
             Err(err) => {
-                warn!(?err, "sse connect error");
+                warn!(?err, "sse connect error, retrying...");
             }
         }
-        sleep(Duration::from_secs(1)).await;
+        sleep(retry_delay).await;
+        retry_delay = (retry_delay * 2).min(max_retry_delay);
     }
 }
 
@@ -503,40 +585,48 @@ fn current_ts() -> i64 {
 }
 
 fn handle_sse_event(event: &str, payload: &str, tx: &mpsc::UnboundedSender<StreamEvent>) {
-    if event.is_empty() {
+    if event.is_empty() || payload.is_empty() {
         return;
     }
+
     let Ok(json) = serde_json::from_str::<serde_json::Value>(payload) else {
+        warn!(%payload, "failed to parse sse payload as json");
         return;
     };
-    match json.get("type").and_then(|v| v.as_str()) {
+
+    let event_type = json.get("type").and_then(|v| v.as_str());
+    let data = json.get("data");
+
+    match event_type {
         Some("round") => {
-            let round = json
-                .get("data")
-                .and_then(|d| d.get("round"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            let pin_len = json
-                .get("data")
-                .and_then(|d| d.get("pin_len"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(6) as usize;
-            let _ = tx.send(StreamEvent::Round { round, pin_len });
+            if let (Some(round), Some(pin_len)) = (
+                data.and_then(|d| d.get("round")).and_then(|v| v.as_u64()),
+                data.and_then(|d| d.get("pin_len")).and_then(|v| v.as_u64()),
+            ) {
+                let _ = tx.send(StreamEvent::Round {
+                    round,
+                    pin_len: pin_len as usize,
+                });
+            } else {
+                warn!(?json, "malformed sse 'round' event");
+            }
         }
         Some("lockdown") => {
-            let until = json
-                .get("data")
-                .and_then(|d| d.get("until"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            let _ = tx.send(StreamEvent::Lockdown { until });
+            if let Some(until) = data.and_then(|d| d.get("until")).and_then(|v| v.as_i64()) {
+                let _ = tx.send(StreamEvent::Lockdown { until });
+            } else {
+                warn!(?json, "malformed sse 'lockdown' event");
+            }
         }
         Some("win") => {
             let _ = tx.send(StreamEvent::Win);
         }
-        _ => {}
+        _ => {
+            // unknown event type, ignore
+        }
     }
 }
+
 
 fn init_tracing(quiet: bool) {
     let default = if quiet { "warn" } else { "info" };

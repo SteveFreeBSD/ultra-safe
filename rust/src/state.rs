@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use prometheus::{Encoder, Gauge, IntCounter, IntGauge, Opts, Registry, TextEncoder};
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 #[cfg(feature = "persistence_sqlite")]
 use crate::storage::{AttemptRecord, SqliteStore};
@@ -27,6 +27,7 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub ws_path: String,
+    pub allowed_origins: Vec<String>,
 
     pub pin_env: Option<String>,
     pub pin_min: usize,
@@ -1027,6 +1028,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 18088,
             ws_path: "/ws".to_string(),
+            allowed_origins: vec!["*".to_string()],
             pin_env: Some(secret.to_string()),
             pin_min: secret.len(),
             pin_max: secret.len(),

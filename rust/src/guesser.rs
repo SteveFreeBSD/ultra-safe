@@ -1,9 +1,10 @@
 use rand::Rng;
+use clap::ValueEnum;
 use serde::Deserialize;
 use std::{collections::HashSet, fmt, str::FromStr};
 
 /// Strategy selector for the guesser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum StrategyKind {
     Binary,
     Sequential,

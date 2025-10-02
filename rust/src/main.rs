@@ -16,9 +16,15 @@ use tracing::{error, info, warn};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    init_tracing();
+    let args: Vec<String> = env::args().collect();
+    let test_mode = args.iter().any(|a| a == "--test-mode");
 
-    let cfg = build_config()?;
+    init_tracing(if test_mode { "debug" } else { "info" });
+
+    let cfg = build_config(test_mode)?;
+    if test_mode {
+        info!("test mode enabled");
+    }
     info!(
         host = %cfg.host,
         port = cfg.port,
@@ -119,21 +125,25 @@ async fn shutdown_signal() {
     tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
 }
 
-fn init_tracing() {
-    let default_filter = "info";
+fn init_tracing(level: &str) {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter));
-    tracing_subscriber::fmt()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
+    let _ = tracing_subscriber::fmt()
         .with_env_filter(env_filter)
         .with_target(false)
-        .init();
+        .try_init();
 }
 
-fn build_config() -> Result<Config> {
-    Ok(Config {
+fn build_config(test_mode: bool) -> Result<Config> {
+    let allowed_origins = env::var("ULTRASAFE_ALLOWED_ORIGINS")
+        .map(|s| s.split(',').map(|s| s.trim().to_string()).collect())
+        .unwrap_or_else(|_| Vec::new());
+
+    let mut cfg = Config {
         host: env::var("ULTRASAFE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
         port: parse_env("ULTRASAFE_PORT", 8088)?,
         ws_path: env::var("ULTRASAFE_WS_PATH").unwrap_or_else(|_| "/ws".to_string()),
+        allowed_origins,
         pin_env: env::var("ULTRASAFE_PIN").ok(),
         pin_min: parse_env("ULTRASAFE_PIN_MIN", 4)?,
         pin_max: parse_env("ULTRASAFE_PIN_MAX", 6)?,
@@ -153,14 +163,24 @@ fn build_config() -> Result<Config> {
         bayes_rate_window: parse_env("ULTRASAFE_BAYES_RATE_WINDOW", 60)?,
         enable_metrics_game: parse_bool("ULTRASAFE_METRICS_GAME"),
         sqlite_path: env::var("ULTRASAFE_DB_PATH").ok(),
-    })
-    .and_then(validate_config)
+    };
+
+    if test_mode {
+        cfg.host = "127.0.0.1".to_string();
+        cfg.port = 8088;
+        cfg.pin_env = Some("123456".to_string());
+        cfg.feedback_higher_lower = true;
+        cfg.feedback_bulls_cows = true;
+        cfg.enable_metrics_game = true;
+    }
+
+    validate_config(cfg)
 }
 
 fn parse_env<T>(key: &str, default: T) -> Result<T>
 where
     T: std::str::FromStr,
-    anyhow::Error: From<<T as std::str::FromStr>::Err>,
+    T::Err: std::error::Error + Send + Sync + 'static,
 {
     match env::var(key) {
         Ok(val) => val.parse::<T>().with_context(|| format!("invalid value for {key}")),

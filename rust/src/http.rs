@@ -3,13 +3,13 @@ use std::{net::SocketAddr, time::Duration};
 
 use axum::{
     extract::{ConnectInfo, State},
-    http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, Request, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode, header::HeaderName},
     response::{
         sse::{Event, Sse},
         IntoResponse, Response,
     },
     routing::{any, get, post},
-    Json, Router,
+    Json, Router, extract::DefaultBodyLimit,
 };
 use futures::{Stream, StreamExt};
 use once_cell::sync::Lazy;
@@ -22,7 +22,7 @@ use crate::state::{now_ts, App, BayesSnapshot, SseFrame};
 use regex::Regex;
 
 static GRAPHQL_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
-    r#"crack\s*\(\s*pin\s*:\s*\"([0-9]{1,8})\"\s*\)"#,
+    r#"crack\s*\(\s*pin\s*:\s*\"([0-9]{1,8})\"\s*)"#,
 ) {
     Ok(re) => Some(re),
     Err(err) => {
@@ -31,9 +31,15 @@ static GRAPHQL_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
     }
 });
 
-pub fn app_router(app: App) -> Router {
-    let cors_layer = axum::middleware::from_fn(cors_mw);
+static GUESS_PAYLOAD_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(r"^[0-9]{4,6}$") {
+    Ok(re) => Some(re),
+    Err(err) => {
+        error!(?err, "failed to compile guess payload regex");
+        None
+    }
+});
 
+pub fn app_router(app: App) -> Router {
     let ws_path = app.cfg.ws_path.clone();
     Router::new()
         .route("/health", get(health))
@@ -47,38 +53,53 @@ pub fn app_router(app: App) -> Router {
         .route("/metrics", get(metrics))
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
+        .layer(DefaultBodyLimit::max(1024))
         .with_state(app)
-        .layer(cors_layer)
 }
 
 async fn cors_mw(
+    State(app): State<App>,
     req: Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> Result<Response, Response> {
-    // Preflight handled explicitly in options_preflight
+    let origin = req.headers().get(header::ORIGIN).cloned();
     let mut res = next.run(req).await;
-    let headers = res.headers_mut();
-    apply_common_headers(headers);
+
+    if let Some(origin) = origin {
+        if let Ok(origin_str) = origin.to_str() {
+            if app.cfg.allowed_origins.contains(&"*".to_string()) || app.cfg.allowed_origins.contains(&origin_str.to_string()) {
+                res.headers_mut().insert(
+                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                    origin,
+                );
+            }
+        }
+    }
+    
+    apply_common_headers(res.headers_mut());
     Ok(res)
 }
 
 fn apply_common_headers(headers: &mut HeaderMap) {
-    headers.insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
-    headers.insert("Vary", HeaderValue::from_static("Origin"));
+    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     headers.insert(
-        "Access-Control-Allow-Methods",
+        header::ACCESS_CONTROL_ALLOW_METHODS,
         HeaderValue::from_static("GET, POST, OPTIONS"),
     );
     headers.insert(
-        "Access-Control-Allow-Headers",
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static("Content-Type"),
     );
     headers.insert(
-        "Access-Control-Allow-Private-Network",
+        HeaderName::from_static("access-control-allow-private-network"),
         HeaderValue::from_static("true"),
     );
-    headers.insert("Access-Control-Max-Age", HeaderValue::from_static("600"));
-    headers.insert("Cache-Control", HeaderValue::from_static("no-cache"));
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'"));
 }
 
 async fn options_preflight() -> Response {
@@ -135,6 +156,13 @@ async fn post_event(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(body): Json<AttemptIn>,
 ) -> impl IntoResponse {
+    if let Some(re) = &*GUESS_PAYLOAD_REGEX {
+        if !re.is_match(&body.msg) {
+            warn!(guess = %body.msg, "invalid guess payload");
+            return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+        }
+    }
+
     let ip = body.ip.unwrap_or_else(|| addr.ip().to_string());
     let proto = "HTTP/1.1".to_string();
     let ua = headers
@@ -274,7 +302,7 @@ async fn metrics(State(app): State<App>) -> Response {
         Some(text) => {
             let mut response = Response::new(axum::body::Body::from(text));
             response.headers_mut().insert(
-                CONTENT_TYPE,
+                header::CONTENT_TYPE,
                 HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
             );
             response
