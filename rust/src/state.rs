@@ -3,11 +3,24 @@
 //! - Round lifecycle, normalization, attempt processing
 //! - Broadcasts SSE frames via a tokio broadcast channel
 
-use std::{collections::{VecDeque, HashMap, HashSet}, sync::Arc, time::{SystemTime, UNIX_EPOCH, Duration}};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use rand::Rng;
-use serde::{Serialize, Deserialize};
-use tokio::{sync::{RwLock, broadcast}, time::sleep};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::{broadcast, RwLock},
+    time::sleep,
+};
+
+use prometheus::{Encoder, Gauge, IntCounter, IntGauge, Opts, Registry, TextEncoder};
+use tracing::{error, info, warn};
+
+#[cfg(feature = "persistence_sqlite")]
+use crate::storage::{AttemptRecord, SqliteStore};
 
 #[derive(Clone)]
 pub struct Config {
@@ -27,6 +40,15 @@ pub struct Config {
     pub enable_h3: bool,
     pub h3_host: String,
     pub h3_port: u16,
+
+    pub feedback_higher_lower: bool,
+    pub feedback_bulls_cows: bool,
+    pub enable_bayes_endpoint: bool,
+    pub bayes_token: Option<String>,
+    pub bayes_rate_limit: usize,
+    pub bayes_rate_window: i64,
+    pub enable_metrics_game: bool,
+    pub sqlite_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -36,20 +58,334 @@ pub struct Event {
     pub ip: String,
     pub ok: bool,
     pub msg: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub ua: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ua: Option<String>,
     pub method: String,
     pub proto: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub port: Option<u16>,
-    #[serde(default, skip_serializing_if = "is_false")] pub blocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub blocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_low: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_high: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bulls: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cows: Option<u8>,
 }
 
-fn is_false(b: &bool) -> bool { !*b }
+fn is_false(b: &bool) -> bool {
+    !*b
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Winner { pub ip: String, pub ts: i64, pub attempts: u64 }
+pub struct Winner {
+    pub ip: String,
+    pub ts: i64,
+    pub attempts: u64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct LeaderRec { pub wins: u64, pub best_attempts: Option<u64>, pub last_win_ts: i64 }
+pub struct LeaderRec {
+    pub wins: u64,
+    pub best_attempts: Option<u64>,
+    pub last_win_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct GuessResponse {
+    pub ok: bool,
+    pub msg: String,
+    pub round: u64,
+    pub cracked: bool,
+    pub locked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_low: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub too_high: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bulls: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cows: Option<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BayesSpace {
+    pin_len: usize,
+    possible: Vec<bool>,
+    remaining: u32,
+    low: u32,
+    high: u32,
+    last_update_ts: i64,
+}
+
+impl BayesSpace {
+    fn new(pin_len: usize, now: i64) -> Self {
+        let size = 10usize.pow(pin_len as u32).max(1);
+        let remaining = size as u32;
+        Self {
+            pin_len,
+            possible: vec![true; size],
+            remaining,
+            low: 0,
+            high: remaining.saturating_sub(1),
+            last_update_ts: now,
+        }
+    }
+
+    fn apply(&mut self, guess_digits: &str, response: &GuessResponse, now: i64) {
+        if guess_digits.len() != self.pin_len {
+            return;
+        }
+        let guess_idx = match guess_digits.parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+
+        if response.ok {
+            for slot in &mut self.possible {
+                *slot = false;
+            }
+            let idx = guess_idx as usize;
+            if idx < self.possible.len() {
+                self.possible[idx] = true;
+                self.remaining = 1;
+                self.low = guess_idx;
+                self.high = guess_idx;
+            } else {
+                self.remaining = 0;
+                self.low = 0;
+                self.high = 0;
+            }
+            self.last_update_ts = now;
+            return;
+        }
+
+        self.remove_candidate(guess_idx);
+
+        if response.too_low == Some(true) {
+            self.remove_leq(guess_idx);
+        }
+        if response.too_high == Some(true) {
+            self.remove_geq(guess_idx);
+        }
+
+        if response.bulls.is_some() || response.cows.is_some() {
+            let bulls = response.bulls;
+            let cows = response.cows;
+            self.filter_bulls_cows(guess_digits.as_bytes(), bulls, cows);
+        }
+
+        self.sync_bounds();
+        self.last_update_ts = now;
+    }
+
+    fn remove_candidate(&mut self, idx: u32) {
+        let index = idx as usize;
+        if index >= self.possible.len() {
+            return;
+        }
+        if self.possible[index] {
+            self.possible[index] = false;
+            self.remaining = self.remaining.saturating_sub(1);
+        }
+    }
+
+    fn remove_leq(&mut self, value: u32) {
+        if self.remaining == 0 {
+            return;
+        }
+        let upper = value.min(self.high) as usize;
+        for idx in 0..=upper {
+            self.remove_candidate(idx as u32);
+        }
+    }
+
+    fn remove_geq(&mut self, value: u32) {
+        if self.remaining == 0 {
+            return;
+        }
+        let lower = value as usize;
+        let upper = self.high as usize;
+        if lower > upper {
+            return;
+        }
+        for idx in lower..=upper {
+            self.remove_candidate(idx as u32);
+        }
+    }
+
+    fn filter_bulls_cows(&mut self, guess_bytes: &[u8], bulls: Option<u8>, cows: Option<u8>) {
+        if bulls.is_none() && cows.is_none() {
+            return;
+        }
+
+        let mut digits = vec![b'0'; self.pin_len];
+        for (idx, slot) in self.possible.iter_mut().enumerate() {
+            if !*slot {
+                continue;
+            }
+            write_digits(idx as u32, &mut digits);
+            let (cb, cc) = calc_bulls_cows_bytes(&digits, guess_bytes);
+            if bulls.map(|b| b != cb).unwrap_or(false) || cows.map(|c| c != cc).unwrap_or(false) {
+                *slot = false;
+                self.remaining = self.remaining.saturating_sub(1);
+            }
+        }
+    }
+
+    fn sync_bounds(&mut self) {
+        while self.low <= self.high {
+            if self.is_available(self.low) {
+                break;
+            }
+            if self.low == u32::MAX {
+                break;
+            }
+            self.low = self.low.saturating_add(1);
+        }
+
+        while self.high >= self.low {
+            if self.is_available(self.high) {
+                break;
+            }
+            if self.high == 0 {
+                break;
+            }
+            self.high = self.high.saturating_sub(1);
+        }
+    }
+
+    fn is_available(&self, value: u32) -> bool {
+        let idx = value as usize;
+        idx < self.possible.len() && self.possible[idx]
+    }
+
+    fn entropy_bits(&self) -> f64 {
+        if self.remaining == 0 {
+            0.0
+        } else {
+            (self.remaining as f64).log2()
+        }
+    }
+
+    fn samples(&self, limit: usize) -> Vec<String> {
+        if self.remaining == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut idx = self.low as usize;
+        while idx < self.possible.len() && out.len() < limit {
+            if self.possible[idx] {
+                out.push(format!("{:0width$}", idx, width = self.pin_len));
+            }
+            idx += 1;
+        }
+        out
+    }
+}
+
+struct GameMetrics {
+    registry: Registry,
+    guesses_total: IntCounter,
+    guesses_round: IntGauge,
+    current_round: IntGauge,
+    pin_entropy_bits: Gauge,
+    remaining_candidates: IntGauge,
+    lock_events: IntCounter,
+}
+
+impl GameMetrics {
+    fn new() -> Result<Self, prometheus::Error> {
+        let registry = Registry::new_custom(Some("ultrasafe".into()), None)?;
+
+        let guesses_total = IntCounter::with_opts(Opts::new(
+            "guesses_total",
+            "Total guesses submitted across rounds",
+        ))?;
+        registry.register(Box::new(guesses_total.clone()))?;
+
+        let guesses_round = IntGauge::with_opts(Opts::new(
+            "guesses_current_round",
+            "Guesses made in the active round",
+        ))?;
+        registry.register(Box::new(guesses_round.clone()))?;
+
+        let current_round =
+            IntGauge::with_opts(Opts::new("current_round", "Current round number"))?;
+        registry.register(Box::new(current_round.clone()))?;
+
+        let pin_entropy_bits = Gauge::with_opts(Opts::new(
+            "pin_entropy_bits",
+            "Estimated entropy of remaining candidates (bits)",
+        ))?;
+        registry.register(Box::new(pin_entropy_bits.clone()))?;
+
+        let remaining_candidates = IntGauge::with_opts(Opts::new(
+            "remaining_candidates",
+            "Number of remaining candidate PINs",
+        ))?;
+        registry.register(Box::new(remaining_candidates.clone()))?;
+
+        let lock_events = IntCounter::with_opts(Opts::new(
+            "lock_events_total",
+            "Total lock events triggered",
+        ))?;
+        registry.register(Box::new(lock_events.clone()))?;
+
+        guesses_round.set(0);
+        current_round.set(0);
+        pin_entropy_bits.set(0.0);
+        remaining_candidates.set(0);
+
+        Ok(Self {
+            registry,
+            guesses_total,
+            guesses_round,
+            current_round,
+            pin_entropy_bits,
+            remaining_candidates,
+            lock_events,
+        })
+    }
+
+    fn observe_round_start(&self, round: u64, remaining: Option<u32>, entropy_bits: Option<f64>) {
+        self.current_round.set(round as i64);
+        self.guesses_round.set(0);
+        if let Some(rem) = remaining {
+            self.remaining_candidates.set(rem as i64);
+        }
+        if let Some(ent) = entropy_bits {
+            self.pin_entropy_bits.set(ent);
+        }
+    }
+
+    fn observe_guess(&self, round: u64, remaining: Option<u32>, entropy_bits: Option<f64>) {
+        self.current_round.set(round as i64);
+        self.guesses_total.inc();
+        self.guesses_round.inc();
+        if let Some(rem) = remaining {
+            self.remaining_candidates.set(rem as i64);
+        }
+        if let Some(ent) = entropy_bits {
+            self.pin_entropy_bits.set(ent);
+        }
+    }
+
+    fn observe_lock(&self) {
+        self.lock_events.inc();
+    }
+
+    fn gather(&self) -> Option<String> {
+        let mut buffer = Vec::new();
+        let encoder = TextEncoder::new();
+        let families = self.registry.gather();
+        encoder.encode(&families, &mut buffer).ok()?;
+        String::from_utf8(buffer).ok()
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct GameState {
@@ -70,6 +406,8 @@ pub struct GameState {
     pub leaderboard: HashMap<String, LeaderRec>,
 
     pub next_id: u64,
+    pub bayes_space: Option<BayesSpace>,
+    pub bayes_rate_window: VecDeque<i64>,
 }
 
 #[derive(Clone)]
@@ -77,21 +415,73 @@ pub struct App {
     pub cfg: Arc<Config>,
     pub state: Arc<RwLock<GameState>>,
     pub tx: broadcast::Sender<SseFrame>,
+    metrics: Option<Arc<GameMetrics>>,
+    #[cfg(feature = "persistence_sqlite")]
+    pub store: Option<SqliteStore>,
 }
 
 #[derive(Clone, Debug)]
-pub struct SseFrame { pub event: &'static str, pub json: String }
+pub struct SseFrame {
+    pub event: &'static str,
+    pub json: String,
+}
 
-pub fn now_ts() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::from_secs(0)).as_secs() as i64 }
+pub fn now_ts() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::from_secs(0))
+        .as_secs() as i64
+}
+
+#[derive(Debug, Serialize)]
+pub struct BayesSnapshot {
+    pub round: u64,
+    pub pin_len: usize,
+    pub remaining: u32,
+    pub entropy_bits: f64,
+    pub samples: Vec<String>,
+    pub last_update_ts: i64,
+}
 
 impl App {
     pub fn new(cfg: Config) -> Self {
         let (tx, _rx) = broadcast::channel(1024);
-        let app = Self{ cfg: Arc::new(cfg), state: Arc::new(RwLock::new(GameState::default())), tx };
-        app
+        #[cfg(feature = "persistence_sqlite")]
+        let store =
+            cfg.sqlite_path
+                .as_ref()
+                .and_then(|path| match SqliteStore::new(path.as_str()) {
+                    Ok(db) => Some(db),
+                    Err(err) => {
+                        error!(path = %path, ?err, "failed to open sqlite store");
+                        None
+                    }
+                });
+
+        let metrics = if cfg.enable_metrics_game {
+            match GameMetrics::new() {
+                Ok(m) => Some(Arc::new(m)),
+                Err(err) => {
+                    error!(?err, "failed to initialise metrics registry");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        Self {
+            cfg: Arc::new(cfg),
+            state: Arc::new(RwLock::new(GameState::default())),
+            tx,
+            metrics,
+            #[cfg(feature = "persistence_sqlite")]
+            store,
+        }
     }
 
     pub async fn start_round(&self) {
+        let now = now_ts();
         let mut st = self.state.write().await;
         st.round += 1;
         st.cracked = false;
@@ -103,38 +493,76 @@ impl App {
         // rebuild traps
         st.traps = build_traps(&self.cfg.traps_raw, st.secret_pin.len());
         let pin_len = st.secret_pin.len();
+        if self.cfg.enable_bayes_endpoint {
+            st.bayes_space = Some(BayesSpace::new(pin_len, now));
+        } else {
+            st.bayes_space = None;
+        }
+        st.bayes_rate_window.clear();
         let round_no = st.round;
         drop(st);
+        if let Some(metrics) = &self.metrics {
+            let total = 10u32.saturating_pow(pin_len as u32);
+            let entropy = (total as f64).log2();
+            metrics.observe_round_start(round_no, Some(total), Some(entropy));
+        }
         // Announce round
         let payload = serde_json::json!({ "type":"round", "ts": now_ts(), "data": {"round": round_no, "pin_len": pin_len} });
-        let _ = self.tx.send(SseFrame{ event: "round", json: serde_json::to_string(&payload).unwrap()});
-        println!("Round {} armed (pin length {})", round_no, pin_len);
+        if let Some(json) = serialize_json(&payload, "round event") {
+            let _ = self.tx.send(SseFrame { event: "round", json });
+        }
+        info!(round = round_no, pin_len, "round armed");
     }
 
     pub async fn stats_json(&self) -> serde_json::Value {
         let st = self.state.read().await;
         // top lists
-        let mut top_ips: Vec<(String,u64)> = st.by_ip.iter().map(|(k,v)|(k.clone(),*v)).collect();
-        top_ips.sort_by(|a,b| b.1.cmp(&a.1)); top_ips.truncate(10);
-        let mut top_vecs: Vec<(String,u64)> = st.by_msg.iter().map(|(k,v)|(k.clone(),*v)).collect();
-        top_vecs.sort_by(|a,b| b.1.cmp(&a.1)); top_vecs.truncate(10);
-        let mut top_methods: Vec<(String,u64)> = st.by_method.iter().map(|(k,v)|(k.clone(),*v)).collect();
-        top_methods.sort_by(|a,b| b.1.cmp(&a.1)); top_methods.truncate(10);
+        let mut top_ips: Vec<(String, u64)> =
+            st.by_ip.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        top_ips.sort_by(|a, b| b.1.cmp(&a.1));
+        top_ips.truncate(10);
+        let mut top_vecs: Vec<(String, u64)> =
+            st.by_msg.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        top_vecs.sort_by(|a, b| b.1.cmp(&a.1));
+        top_vecs.truncate(10);
+        let mut top_methods: Vec<(String, u64)> =
+            st.by_method.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        top_methods.sort_by(|a, b| b.1.cmp(&a.1));
+        top_methods.truncate(10);
         // recent
         let recent: Vec<Event> = st.events.iter().take(50).cloned().collect();
         // per_minute
         let cutoff = now_ts() - 60;
-        let per_minute: usize = st.events.iter().take_while(|_| true).filter(|e| e.ts >= cutoff).count();
+        let per_minute: usize = st
+            .events
+            .iter()
+            .take_while(|_| true)
+            .filter(|e| e.ts >= cutoff)
+            .count();
         // leaderboard top 10
-        let mut lb: Vec<(String, LeaderRec)> = st.leaderboard.iter().map(|(k,v)|(k.clone(), v.clone())).collect();
-        lb.sort_by(|a,b| {
+        let mut lb: Vec<(String, LeaderRec)> = st
+            .leaderboard
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        lb.sort_by(|a, b| {
             let (aw, bw) = (a.1.wins, b.1.wins);
-            if bw != aw { return bw.cmp(&aw); }
+            if bw != aw {
+                return bw.cmp(&aw);
+            }
             let ab = a.1.best_attempts.unwrap_or(u64::MAX);
             let bb = b.1.best_attempts.unwrap_or(u64::MAX);
             ab.cmp(&bb)
         });
         lb.truncate(10);
+        let bayes_summary = st.bayes_space.as_ref().map(|space| {
+            serde_json::json!({
+                "remaining": space.remaining,
+                "entropy_bits": space.entropy_bits(),
+                "samples": space.samples(5),
+                "last_update_ts": space.last_update_ts,
+            })
+        });
         serde_json::json!({
             "attempts_total": st.attempts_total,
             "success_total": st.success_total,
@@ -152,134 +580,636 @@ impl App {
             "winner_ts": st.winner.as_ref().map(|w| w.ts),
             "attempts_to_solve": st.winner.as_ref().map(|w| w.attempts),
             "lock_until": st.lock_until,
-            "leaderboard": lb.into_iter().map(|(ip,rec)| serde_json::json!([ip, rec.wins, rec.best_attempts])).collect::<Vec<_>>()
+            "leaderboard": lb.into_iter().map(|(ip,rec)| serde_json::json!([ip, rec.wins, rec.best_attempts])).collect::<Vec<_>>(),
+            "bayes": bayes_summary
         })
     }
 
     pub async fn publish_stats(&self) {
         let snap = self.stats_json().await;
         let payload = serde_json::json!({"type":"stats","ts": now_ts(),"data": snap});
-        let _ = self.tx.send(SseFrame{ event: "stats", json: serde_json::to_string(&payload).unwrap()});
+        if let Some(json) = serialize_json(&payload, "stats event") {
+            let _ = self.tx.send(SseFrame { event: "stats", json });
+        }
     }
 
-    pub async fn process_attempt(&self, ip: String, raw_msg: String, method: &str, ua: Option<String>, proto: &str, port: Option<u16>) -> (bool, bool, String) {
+    pub async fn bayes_snapshot(&self) -> Option<BayesSnapshot> {
+        if !self.cfg.enable_bayes_endpoint {
+            return None;
+        }
+        let st = self.state.read().await;
+        let space = st.bayes_space.as_ref()?;
+        Some(BayesSnapshot {
+            round: st.round,
+            pin_len: space.pin_len,
+            remaining: space.remaining,
+            entropy_bits: space.entropy_bits(),
+            samples: space.samples(10),
+            last_update_ts: space.last_update_ts,
+        })
+    }
+
+    pub async fn consume_bayes_quota(&self, now: i64) -> bool {
+        if !self.cfg.enable_bayes_endpoint {
+            return true;
+        }
+        if self.cfg.bayes_rate_limit == 0 {
+            return true;
+        }
+        let mut st = self.state.write().await;
+        st.bayes_rate_window.push_back(now);
+        let cutoff = now - self.cfg.bayes_rate_window;
+        while let Some(&ts) = st.bayes_rate_window.front() {
+            if ts < cutoff {
+                st.bayes_rate_window.pop_front();
+            } else {
+                break;
+            }
+        }
+        while st.bayes_rate_window.len() > self.cfg.bayes_rate_limit.saturating_add(1) {
+            st.bayes_rate_window.pop_front();
+        }
+        st.bayes_rate_window.len() <= self.cfg.bayes_rate_limit
+    }
+
+    pub fn gather_metrics(&self) -> Option<String> {
+        self.metrics.as_ref().and_then(|m| m.gather())
+    }
+
+    pub async fn process_attempt(
+        &self,
+        ip: String,
+        raw_msg: String,
+        method: &str,
+        ua: Option<String>,
+        proto: &str,
+        port: Option<u16>,
+    ) -> GuessResponse {
         let now = now_ts();
-        // snapshot of pin length and lock
-        let (pin_len, locked) = {
+        let metrics = self.metrics.clone();
+        let snapshot = {
             let st = self.state.read().await;
-            (st.secret_pin.len().max(1), st.lock_until > 0 && now < st.lock_until)
+            (
+                st.round,
+                st.secret_pin.clone(),
+                st.secret_pin.len().max(1),
+                st.lock_until,
+                st.cracked,
+            )
         };
+        let (round, secret_pin, pin_len, lock_until, cracked_before) = snapshot;
+        let locked = lock_until > 0 && now < lock_until;
         let msg = normalize_msg(&raw_msg, pin_len);
+
+        let mut response = GuessResponse {
+            ok: false,
+            msg: msg.clone(),
+            round,
+            cracked: cracked_before,
+            locked,
+            too_low: None,
+            too_high: None,
+            bulls: None,
+            cows: None,
+        };
+
         if locked {
-            let mut st = self.state.write().await;
-            st.next_id += 1;
-            let evt = Event{ id: st.next_id, ts: now, ip: ip.clone(), ok: false, msg: msg.clone(), ua, method: method.to_string(), proto: proto.to_string(), port, blocked: true };
-            record_event(&mut *st, &evt);
-            drop(st);
-            self.publish_message(evt).await;
-            return (false, true, msg);
+            let event = {
+                let mut st = self.state.write().await;
+                st.next_id += 1;
+                let evt = Event {
+                    id: st.next_id,
+                    ts: now,
+                    ip: ip.clone(),
+                    ok: false,
+                    msg: msg.clone(),
+                    ua,
+                    method: method.to_string(),
+                    proto: proto.to_string(),
+                    port,
+                    blocked: true,
+                    too_low: None,
+                    too_high: None,
+                    bulls: None,
+                    cows: None,
+                };
+                record_event(&mut *st, &evt);
+                evt
+            };
+            self.publish_message(event.clone()).await;
+            #[cfg(feature = "persistence_sqlite")]
+            self.persist_attempt(&event, &response);
+            return response;
         }
 
-        // Evaluate
-        let (ok, first_win, attempts_to_solve, winner_ip) = {
+        if self.cfg.feedback_higher_lower {
+            if let (Some(secret_val), Some(guess_val)) =
+                (parse_pin_value(&secret_pin), parse_pin_value(&msg))
+            {
+                match guess_val.cmp(&secret_val) {
+                    std::cmp::Ordering::Less => {
+                        response.too_low = Some(true);
+                        response.too_high = Some(false);
+                    }
+                    std::cmp::Ordering::Greater => {
+                        response.too_low = Some(false);
+                        response.too_high = Some(true);
+                    }
+                    std::cmp::Ordering::Equal => {
+                        response.too_low = Some(false);
+                        response.too_high = Some(false);
+                    }
+                }
+            }
+        }
+
+        if self.cfg.feedback_bulls_cows {
+            if let Some(guess_digits) = pin_digits(&msg) {
+                let (bulls, cows) = calc_bulls_cows(&secret_pin, guess_digits);
+                response.bulls = Some(bulls);
+                response.cows = Some(cows);
+            }
+        }
+
+        let mut trap_payload: Option<serde_json::Value> = None;
+        let mut winner_ip: Option<String> = None;
+        let mut attempts_to_solve: u64 = 0;
+        let mut first_win = false;
+        let mut bayes_snapshot: Option<(u32, f64)> = None;
+
+        let event = {
             let mut st = self.state.write().await;
-            let ok = (msg == format!("PIN {}", st.secret_pin));
+            let ok = msg == format!("PIN {}", st.secret_pin);
             st.next_id += 1;
-            let evt = Event{ id: st.next_id, ts: now, ip: ip.clone(), ok, msg: msg.clone(), ua, method: method.to_string(), proto: proto.to_string(), port, blocked: false };
-            record_event(&mut *st, &evt);
-            // traps?
-            let is_trap = st.traps.contains(&msg);
-            drop(st);
-            if is_trap {
-                let trap = serde_json::json!({"type":"trap","ts": now, "data": {"ip": ip, "msg": msg}});
-                let _ = self.tx.send(SseFrame{ event: "trap", json: serde_json::to_string(&trap).unwrap()});
-            }
-            self.publish_message(evt).await;
-
-            // rate/lock analysis
-            let until = self.increment_rate_and_maybe_lock(now).await;
-            if until > 0 {
-                let ld = serde_json::json!({"type":"lockdown","ts": now, "data": {"until": until}});
-                let _ = self.tx.send(SseFrame{ event: "lockdown", json: serde_json::to_string(&ld).unwrap()});
-            }
-
-            // handle win side effects
-            let (first_win, attempts_to_solve, winner_ip) = {
-                let mut st = self.state.write().await;
-                if ok && !st.cracked {
-                    st.cracked = true;
-                    let attempts = st.attempts_total;
-                    st.winner = Some(Winner{ ip: ip.clone(), ts: now, attempts });
-                    // leaderboard
-                    let rec = st.leaderboard.entry(ip.clone()).or_default();
-                    rec.wins += 1;
-                    if rec.best_attempts.map(|b| attempts < b).unwrap_or(true) { rec.best_attempts = Some(attempts); }
-                    rec.last_win_ts = now;
-                    (true, attempts, Some(ip.clone()))
-                } else { (false, 0, None) }
+            let evt = Event {
+                id: st.next_id,
+                ts: now,
+                ip: ip.clone(),
+                ok,
+                msg: msg.clone(),
+                ua: ua.clone(),
+                method: method.to_string(),
+                proto: proto.to_string(),
+                port,
+                blocked: false,
+                too_low: response.too_low,
+                too_high: response.too_high,
+                bulls: response.bulls,
+                cows: response.cows,
             };
-            (ok, first_win, attempts_to_solve, winner_ip)
+            record_event(&mut *st, &evt);
+            if st.traps.contains(&evt.msg) {
+                trap_payload = Some(
+                    serde_json::json!({"type":"trap","ts": now, "data": {"ip": ip.clone(), "msg": msg.clone()}}),
+                );
+            }
+
+            if let Some(space) = st.bayes_space.as_mut() {
+                if let Some(digits) = pin_digits(&msg) {
+                    space.apply(digits, &response, now);
+                    bayes_snapshot = Some((space.remaining, space.entropy_bits()));
+                }
+            }
+
+            if ok && !st.cracked {
+                st.cracked = true;
+                attempts_to_solve = st.attempts_total;
+                st.winner = Some(Winner {
+                    ip: ip.clone(),
+                    ts: now,
+                    attempts: attempts_to_solve,
+                });
+                let rec = st.leaderboard.entry(ip.clone()).or_default();
+                rec.wins += 1;
+                if rec
+                    .best_attempts
+                    .map(|b| attempts_to_solve < b)
+                    .unwrap_or(true)
+                {
+                    rec.best_attempts = Some(attempts_to_solve);
+                }
+                rec.last_win_ts = now;
+                first_win = true;
+                winner_ip = Some(ip.clone());
+            }
+
+            response.ok = ok;
+            response.cracked = st.cracked;
+            response.round = st.round;
+            evt
         };
+
+        if let Some(trap) = trap_payload {
+            if let Some(json) = serialize_json(&trap, "trap event") {
+                let _ = self.tx.send(SseFrame { event: "trap", json });
+            }
+        }
+
+        self.publish_message(event.clone()).await;
+
+        if let Some(metrics) = &metrics {
+            let (remaining, entropy) = bayes_snapshot
+                .map(|(rem, ent)| (Some(rem), Some(ent)))
+                .unwrap_or((None, None));
+            metrics.observe_guess(round, remaining, entropy);
+        }
+
+        let until = self.increment_rate_and_maybe_lock(now).await;
+        if until > 0 {
+            let ld = serde_json::json!({"type":"lockdown","ts": now, "data": {"until": until}});
+            if let Some(json) = serialize_json(&ld, "lockdown event") {
+                let _ = self.tx.send(SseFrame { event: "lockdown", json });
+            }
+            if let Some(metrics) = &metrics {
+                metrics.observe_lock();
+            }
+        }
 
         if first_win {
-            let st = self.state.read().await;
-            let round_no = st.round; let attempts = attempts_to_solve;
-            drop(st);
-            let win = serde_json::json!({"type":"win","ts": now, "data": {"ip": winner_ip.unwrap_or_default(), "attempts": attempts, "round": round_no}});
-            let _ = self.tx.send(SseFrame{ event: "win", json: serde_json::to_string(&win).unwrap()});
-            // schedule next round
+            let round_no = response.round;
+            let attempts = attempts_to_solve;
+            let win = serde_json::json!({"type":"win","ts": now, "data": {"ip": winner_ip.clone().unwrap_or_default(), "attempts": attempts, "round": round_no}});
+            if let Some(json) = serialize_json(&win, "win event") {
+                let _ = self.tx.send(SseFrame { event: "win", json });
+            }
             let app = self.clone();
-            tokio::spawn(async move { sleep(Duration::from_secs(app.cfg.round_cooldown as u64)).await; app.start_round().await; });
+            tokio::spawn(async move {
+                sleep(Duration::from_secs(app.cfg.round_cooldown as u64)).await;
+                app.start_round().await;
+            });
         }
 
-        (ok, false, msg)
+        response.locked = false;
+
+        #[cfg(feature = "persistence_sqlite")]
+        self.persist_attempt(&event, &response);
+
+        response
+    }
+
+    #[cfg(feature = "persistence_sqlite")]
+    fn persist_attempt(&self, evt: &Event, resp: &GuessResponse) {
+        if let Some(store) = &self.store {
+            let record = AttemptRecord {
+                id: evt.id,
+                ts: evt.ts,
+                round: resp.round,
+                ip: &evt.ip,
+                msg: &evt.msg,
+                ok: evt.ok,
+                blocked: evt.blocked,
+                method: &evt.method,
+                proto: &evt.proto,
+                ua: evt.ua.as_deref(),
+                port: evt.port,
+                too_low: resp.too_low,
+                too_high: resp.too_high,
+                bulls: resp.bulls,
+                cows: resp.cows,
+            };
+            if let Err(err) = store.record_attempt(&record) {
+                error!(attempt_id = evt.id, ?err, "failed to persist attempt");
+            }
+        }
     }
 
     async fn publish_message(&self, evt: Event) {
         let payload = serde_json::json!({"type":"attack","ts": evt.ts, "data": evt});
-        let _ = self.tx.send(SseFrame{ event: "message", json: serde_json::to_string(&payload).unwrap()});
+        if let Some(json) = serialize_json(&payload, "attack event") {
+            let _ = self.tx.send(SseFrame { event: "message", json });
+        }
     }
 
     pub async fn increment_rate_and_maybe_lock(&self, now: i64) -> i64 {
         let mut st = self.state.write().await;
         st.rate_window.push_back(now);
         let cutoff = now - self.cfg.lock_window;
-        while let Some(&t) = st.rate_window.front() { if t < cutoff { st.rate_window.pop_front(); } else { break; } }
+        while let Some(&t) = st.rate_window.front() {
+            if t < cutoff {
+                st.rate_window.pop_front();
+            } else {
+                break;
+            }
+        }
         if st.rate_window.len() >= self.cfg.lock_threshold && st.lock_until <= now {
             st.lock_until = now + self.cfg.lock_duration;
             st.lock_until
-        } else { 0 }
+        } else {
+            0
+        }
     }
 }
 
 fn record_event(st: &mut GameState, evt: &Event) {
     st.attempts_total += 1;
-    if evt.ok { st.success_total += 1; }
+    if evt.ok {
+        st.success_total += 1;
+    }
     *st.by_ip.entry(evt.ip.clone()).or_insert(0) += 1;
     *st.by_msg.entry(evt.msg.clone()).or_insert(0) += 1;
     *st.by_method.entry(evt.method.clone()).or_insert(0) += 1;
     st.events.push_front(evt.clone());
-    while st.events.len() > 1000 { st.events.pop_back(); }
+    while st.events.len() > 1000 {
+        st.events.pop_back();
+    }
 }
 
 fn choose_secret(pin_env: Option<String>, pin_min: usize, pin_max: usize) -> String {
-    if let Some(pin) = pin_env { let d: String = pin.chars().filter(|c| c.is_ascii_digit()).collect(); let n = d.len().clamp(4, 8); return format!("{:0>width$}", &d[..n], width=n); }
+    if let Some(pin) = pin_env {
+        let d: String = pin.chars().filter(|c| c.is_ascii_digit()).collect();
+        let n = d.len().clamp(4, 8);
+        return format!("{:0>width$}", &d[..n], width = n);
+    }
     let len = rand::thread_rng().gen_range(pin_min..=pin_max).max(1);
     let mut s = String::with_capacity(len);
-    for _ in 0..len { s.push(char::from(b'0' + (rand::thread_rng().gen_range(0..10) as u8))); }
+    for _ in 0..len {
+        s.push(char::from(
+            b'0' + (rand::thread_rng().gen_range(0..10) as u8),
+        ));
+    }
     s
 }
 
 fn build_traps(raw: &str, pin_len: usize) -> HashSet<String> {
     raw.split(',')
-        .filter_map(|t| { let d: String = t.trim().chars().filter(|c| c.is_ascii_digit()).collect(); if d.is_empty() { None } else { Some(format!("PIN {:0>width$}", d, width=pin_len.max(1))) } })
+        .filter_map(|t| {
+            let d: String = t.trim().chars().filter(|c| c.is_ascii_digit()).collect();
+            if d.is_empty() {
+                None
+            } else {
+                Some(format!("PIN {:0>width$}", d, width = pin_len.max(1)))
+            }
+        })
         .collect()
+}
+
+fn parse_pin_value(msg: &str) -> Option<u64> {
+    pin_digits(msg)?.parse::<u64>().ok()
 }
 
 pub fn normalize_msg(raw: &str, pin_len: usize) -> String {
     let s = raw.trim();
     if s.chars().all(|c| c.is_ascii_digit()) {
-        format!("PIN {:0>width$}", s, width=pin_len.max(1))
-    } else { s.chars().take(200).collect() }
+        format!("PIN {:0>width$}", s, width = pin_len.max(1))
+    } else {
+        s.chars().take(200).collect()
+    }
 }
 
+fn pin_digits(msg: &str) -> Option<&str> {
+    let digits = msg.strip_prefix("PIN ").unwrap_or(msg).trim();
+    if digits.chars().all(|c| c.is_ascii_digit()) {
+        Some(digits)
+    } else {
+        None
+    }
+}
+
+fn write_digits(mut value: u32, out: &mut [u8]) {
+    for digit in out.iter_mut().rev() {
+        *digit = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+}
+
+fn calc_bulls_cows(secret: &str, guess: &str) -> (u8, u8) {
+    calc_bulls_cows_bytes(secret.as_bytes(), guess.as_bytes())
+}
+
+fn calc_bulls_cows_bytes(secret: &[u8], guess: &[u8]) -> (u8, u8) {
+    let mut bulls = 0u8;
+    let mut secret_counts = [0u8; 10];
+    let mut guess_counts = [0u8; 10];
+
+    for (&s, &g) in secret.iter().zip(guess.iter()) {
+        if s == g {
+            bulls = bulls.saturating_add(1);
+        } else {
+            secret_counts[(s - b'0') as usize] =
+                secret_counts[(s - b'0') as usize].saturating_add(1);
+            guess_counts[(g - b'0') as usize] = guess_counts[(g - b'0') as usize].saturating_add(1);
+        }
+    }
+
+    let cows = (0..10)
+        .map(|idx| secret_counts[idx].min(guess_counts[idx]))
+        .fold(0u8, |acc, c| acc.saturating_add(c));
+
+    (bulls, cows)
+}
+
+fn serialize_json<T: Serialize>(value: &T, context: &str) -> Option<String> {
+    match serde_json::to_string(value) {
+        Ok(json) => Some(json),
+        Err(err) => {
+            error!(%context, ?err, "failed to serialize JSON payload");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(secret: &str, higher_lower: bool, bulls_cows: bool) -> Config {
+        test_config_full(secret, higher_lower, bulls_cows, false, false)
+    }
+
+    fn test_config_full(
+        secret: &str,
+        higher_lower: bool,
+        bulls_cows: bool,
+        bayes: bool,
+        metrics: bool,
+    ) -> Config {
+        Config {
+            host: "127.0.0.1".to_string(),
+            port: 18088,
+            ws_path: "/ws".to_string(),
+            pin_env: Some(secret.to_string()),
+            pin_min: secret.len(),
+            pin_max: secret.len(),
+            lock_window: 60,
+            lock_threshold: 10_000,
+            lock_duration: 30,
+            traps_raw: "".to_string(),
+            round_cooldown: 1,
+            enable_h3: false,
+            h3_host: "127.0.0.1".to_string(),
+            h3_port: 8443,
+            feedback_higher_lower: higher_lower,
+            feedback_bulls_cows: bulls_cows,
+            enable_bayes_endpoint: bayes,
+            bayes_token: None,
+            bayes_rate_limit: 30,
+            bayes_rate_window: 60,
+            enable_metrics_game: metrics,
+            sqlite_path: None,
+        }
+    }
+
+    async fn prepared_app(secret: &str, higher_lower: bool, bulls_cows: bool) -> App {
+        let app = App::new(test_config(secret, higher_lower, bulls_cows));
+        app.start_round().await;
+        app
+    }
+
+    #[tokio::test]
+    async fn guess_response_includes_higher_lower_feedback() {
+        let app = prepared_app("555555", true, false).await;
+
+        let low = app
+            .process_attempt(
+                "1.1.1.1".to_string(),
+                "000000".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert_eq!(low.too_low, Some(true));
+        assert_eq!(low.too_high, Some(false));
+
+        let high = app
+            .process_attempt(
+                "1.1.1.1".to_string(),
+                "999999".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert_eq!(high.too_low, Some(false));
+        assert_eq!(high.too_high, Some(true));
+
+        let exact = app
+            .process_attempt(
+                "1.1.1.1".to_string(),
+                "555555".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert!(exact.ok);
+        assert_eq!(exact.too_low, Some(false));
+        assert_eq!(exact.too_high, Some(false));
+    }
+
+    #[tokio::test]
+    async fn higher_lower_feedback_limits_candidate_space() {
+        let app = prepared_app("555555", true, false).await;
+        let mut lo: u32 = 0;
+        let mut hi: u32 = 999_999;
+        let guesses = [500_000_u32, 625_000, 562_500];
+
+        for guess in guesses {
+            let payload = format!("{:06}", guess);
+            let resp = app
+                .process_attempt(
+                    "2.2.2.2".to_string(),
+                    payload,
+                    "TEST",
+                    None,
+                    "HTTP/1.1",
+                    Some(8088),
+                )
+                .await;
+
+            if resp.ok {
+                hi = guess;
+                lo = guess;
+                break;
+            }
+
+            if resp.too_low == Some(true) {
+                lo = lo.max(guess.saturating_add(1));
+            }
+            if resp.too_high == Some(true) {
+                hi = hi.min(guess.saturating_sub(1));
+            }
+        }
+
+        let remaining = hi.saturating_sub(lo) + 1;
+        assert!(remaining <= 100_000, "remaining candidates {}", remaining);
+    }
+
+    #[tokio::test]
+    async fn feedback_disabled_matches_legacy_shape() {
+        let app = prepared_app("555555", false, false).await;
+        let resp = app
+            .process_attempt(
+                "9.9.9.9".to_string(),
+                "123456".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert_eq!(resp.too_low, None);
+        assert_eq!(resp.too_high, None);
+        assert_eq!(resp.bulls, None);
+        assert_eq!(resp.cows, None);
+    }
+
+    #[tokio::test]
+    async fn bulls_cows_feedback_surfaces_when_enabled() {
+        let app = prepared_app("123456", false, true).await;
+        let resp = app
+            .process_attempt(
+                "8.8.8.8".to_string(),
+                "654321".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert_eq!(resp.bulls, Some(0));
+        assert_eq!(resp.cows, Some(6));
+        assert_eq!(resp.too_low, None);
+        assert_eq!(resp.too_high, None);
+    }
+
+    #[tokio::test]
+    async fn higher_lower_and_bulls_cows_coexist() {
+        let app = prepared_app("555555", true, true).await;
+        let resp = app
+            .process_attempt(
+                "1.2.3.4".to_string(),
+                "565656".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+        assert_eq!(resp.too_low, Some(false));
+        assert_eq!(resp.too_high, Some(true));
+        assert_eq!(resp.bulls, Some(3));
+        assert_eq!(resp.cows, Some(0));
+    }
+
+    #[tokio::test]
+    async fn bayes_snapshot_available_when_enabled() {
+        let mut cfg = test_config_full("123456", false, true, true, false);
+        cfg.bayes_token = Some("token".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        assert!(app.bayes_snapshot().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn metrics_toggle_controls_output() {
+        let cfg = test_config_full("789012", false, false, false, true);
+        let app = App::new(cfg);
+        app.start_round().await;
+        let metrics = app.gather_metrics();
+        assert!(metrics.is_some());
+    }
+}

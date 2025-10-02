@@ -1,88 +1,117 @@
 //! UltraSafe server (Rust) — HTTP/1.1/2 + WS (axum), optional HTTP/3 over QUIC.
 //! Keeps JSON shapes and SSE frames compatible with the existing React client.
 
-mod state;
-mod http;
-mod ws;
 mod h3;
+mod http;
+mod state;
+#[cfg(feature = "persistence_sqlite")]
+mod storage;
+mod ws;
 
-use std::{env, net::SocketAddr, sync::Arc, time::Duration};
-use axum::{Router, extract::connect_info::IntoMakeServiceWithConnectInfo};
-use tokio::signal;
+use anyhow::{bail, Context, Result};
 use state::{App, Config};
+use std::{env, net::SocketAddr, time::Duration};
+use tokio::{net::TcpListener, signal};
+use tracing::{error, info, warn};
 
 #[tokio::main]
-async fn main() {
-    // Env config
-    let host = env::var("ULTRASAFE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port: u16 = env::var("ULTRASAFE_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8088);
-    let ws_path = env::var("ULTRASAFE_WS_PATH").unwrap_or_else(|_| "/ws".to_string());
+async fn main() -> Result<()> {
+    init_tracing();
 
-    let cfg = Config{
-        host: host.clone(),
-        port,
-        ws_path: ws_path.clone(),
-        pin_env: env::var("ULTRASAFE_PIN").ok(),
-        pin_min: env::var("ULTRASAFE_PIN_MIN").ok().and_then(|s| s.parse().ok()).unwrap_or(4),
-        pin_max: env::var("ULTRASAFE_PIN_MAX").ok().and_then(|s| s.parse().ok()).unwrap_or(6),
-        lock_window: env::var("ULTRASAFE_LOCK_WINDOW").ok().and_then(|s| s.parse().ok()).unwrap_or(5),
-        lock_threshold: env::var("ULTRASAFE_LOCK_THRESHOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(80),
-        lock_duration: env::var("ULTRASAFE_LOCK_DURATION").ok().and_then(|s| s.parse().ok()).unwrap_or(10),
-        traps_raw: env::var("ULTRASAFE_TRAPS").unwrap_or_else(|_| "0000,1234,1111".to_string()),
-        round_cooldown: env::var("ULTRASAFE_ROUND_COOLDOWN").ok().and_then(|s| s.parse().ok()).unwrap_or(5),
-        enable_h3: env::var("ULTRASAFE_ENABLE_H3").map(|v| matches!(&*v, "1"|"true"|"TRUE"|"yes"|"on")).unwrap_or(false),
-        h3_host: env::var("ULTRASAFE_H3_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
-        h3_port: env::var("ULTRASAFE_H3_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(8443),
-    };
+    let cfg = build_config()?;
+    info!(
+        host = %cfg.host,
+        port = cfg.port,
+        ws_path = %cfg.ws_path,
+        enable_h3 = cfg.enable_h3,
+        feedback_higher_lower = cfg.feedback_higher_lower,
+        feedback_bulls_cows = cfg.feedback_bulls_cows,
+        enable_bayes_endpoint = cfg.enable_bayes_endpoint,
+        enable_metrics = cfg.enable_metrics_game,
+        sqlite = cfg.sqlite_path.as_deref().unwrap_or("<none>"),
+        "config loaded"
+    );
 
-    let app = App::new(cfg);
+    let app = App::new(cfg.clone());
 
-    // Arm initial round and start periodic stats
     app.start_round().await;
+
     let app_stats = app.clone();
     tokio::spawn(async move {
-        loop { app_stats.publish_stats().await; tokio::time::sleep(Duration::from_secs(2)).await; }
+        loop {
+            app_stats.publish_stats().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     });
 
-    // HTTP server
     let router = http::app_router(app.clone());
-    let addr: SocketAddr = format!("{}:{}", host, port).parse().unwrap();
+    let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
+        .parse()
+        .with_context(|| "invalid bind address")?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind on {addr}"))?;
     let make_svc = router.into_make_service_with_connect_info::<SocketAddr>();
-    println!("UltraSafe listening on {}:{} (try http://{}/health)", host, port, format!("{}:{}", host, port));
+    match listener.local_addr() {
+        Ok(actual) => info!(address = %actual, "UltraSafe listening"),
+        Err(err) => warn!(?err, "unable to determine bound address"),
+    }
 
-    // Optional HTTP/3 (feature+env)
     if app.cfg.enable_h3 {
-        // Generate self-signed certs (dev)
         #[cfg(feature = "h3")]
         {
-            let cert = rcgen::generate_simple_self_signed(vec![app.cfg.h3_host.clone()]).unwrap();
-            let cert_der = cert.serialize_der().unwrap();
-            let key_der = cert.serialize_private_key_der();
-            let app2 = app.clone();
-            tokio::spawn(async move { h3::imp::start_h3(app2, app.cfg.h3_host.clone(), app.cfg.h3_port, cert_der, key_der).await; });
+            match rcgen::generate_simple_self_signed(vec![app.cfg.h3_host.clone()]) {
+                Ok(cert) => {
+                    match (cert.serialize_der(), cert.serialize_private_key_der()) {
+                        (Ok(cert_der), key_der) => {
+                            let app2 = app.clone();
+                            tokio::spawn(async move {
+                                if let Err(err) = h3::imp::start_h3(
+                                    app2,
+                                    app.cfg.h3_host.clone(),
+                                    app.cfg.h3_port,
+                                    cert_der,
+                                    key_der,
+                                )
+                                .await
+                                {
+                                    error!(?err, "HTTP/3 server failed");
+                                }
+                            });
+                        }
+                        (Err(err), _) => warn!(?err, "failed to serialize H3 certificate"),
+                    }
+                }
+                Err(err) => warn!(?err, "failed to generate H3 certificate"),
+            }
         }
         #[cfg(not(feature = "h3"))]
         {
-            println!("UltraSafe H3 disabled (feature not enabled)");
+            warn!("UltraSafe H3 disabled (feature not enabled)");
         }
     }
 
-    axum::Server::bind(&addr)
-        .serve(make_svc)
+    axum::serve(listener, make_svc)
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .unwrap();
+        .context("server error")
 }
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        signal::ctrl_c().await.expect("failed to install Ctrl+C handler");
+        if let Err(err) = signal::ctrl_c().await {
+            error!(?err, "failed to install Ctrl+C handler");
+        }
     };
     #[cfg(unix)]
     let terminate = async {
         use tokio::signal::unix::{signal, SignalKind};
-        let mut term = signal(SignalKind::terminate()).expect("failed to install signal handler");
-        term.recv().await;
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                term.recv().await;
+            }
+            Err(err) => error!(?err, "failed to install terminate handler"),
+        }
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
@@ -90,3 +119,80 @@ async fn shutdown_signal() {
     tokio::select! { _ = ctrl_c => {}, _ = terminate => {} }
 }
 
+fn init_tracing() {
+    let default_filter = "info";
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter));
+    tracing_subscriber::fmt()
+        .with_env_filter(env_filter)
+        .with_target(false)
+        .init();
+}
+
+fn build_config() -> Result<Config> {
+    Ok(Config {
+        host: env::var("ULTRASAFE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
+        port: parse_env("ULTRASAFE_PORT", 8088)?,
+        ws_path: env::var("ULTRASAFE_WS_PATH").unwrap_or_else(|_| "/ws".to_string()),
+        pin_env: env::var("ULTRASAFE_PIN").ok(),
+        pin_min: parse_env("ULTRASAFE_PIN_MIN", 4)?,
+        pin_max: parse_env("ULTRASAFE_PIN_MAX", 6)?,
+        lock_window: parse_env("ULTRASAFE_LOCK_WINDOW", 5)?,
+        lock_threshold: parse_env("ULTRASAFE_LOCK_THRESHOLD", 80)?,
+        lock_duration: parse_env("ULTRASAFE_LOCK_DURATION", 10)?,
+        traps_raw: env::var("ULTRASAFE_TRAPS").unwrap_or_else(|_| "0000,1234,1111".to_string()),
+        round_cooldown: parse_env("ULTRASAFE_ROUND_COOLDOWN", 5)?,
+        enable_h3: parse_bool("ULTRASAFE_ENABLE_H3"),
+        h3_host: env::var("ULTRASAFE_H3_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
+        h3_port: parse_env("ULTRASAFE_H3_PORT", 8443)?,
+        feedback_higher_lower: parse_bool("ULTRASAFE_FEEDBACK_HIGHER_LOWER"),
+        feedback_bulls_cows: parse_bool("ULTRASAFE_FEEDBACK_BULLS_COWS"),
+        enable_bayes_endpoint: parse_bool("ULTRASAFE_BAYES_ENABLE"),
+        bayes_token: env::var("ULTRASAFE_BAYES_TOKEN").ok(),
+        bayes_rate_limit: parse_env("ULTRASAFE_BAYES_RATE_LIMIT", 30)?,
+        bayes_rate_window: parse_env("ULTRASAFE_BAYES_RATE_WINDOW", 60)?,
+        enable_metrics_game: parse_bool("ULTRASAFE_METRICS_GAME"),
+        sqlite_path: env::var("ULTRASAFE_DB_PATH").ok(),
+    })
+    .and_then(validate_config)
+}
+
+fn parse_env<T>(key: &str, default: T) -> Result<T>
+where
+    T: std::str::FromStr,
+    anyhow::Error: From<<T as std::str::FromStr>::Err>,
+{
+    match env::var(key) {
+        Ok(val) => val.parse::<T>().with_context(|| format!("invalid value for {key}")),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(err) => Err(err).with_context(|| format!("failed to read {key}")),
+    }
+}
+
+fn parse_bool(key: &str) -> bool {
+    matches!(
+        env::var(key)
+            .ok()
+            .as_deref(),
+        Some("1" | "true" | "TRUE" | "yes" | "on")
+    )
+}
+
+fn validate_config(cfg: Config) -> Result<Config> {
+    if cfg.pin_min == 0 || cfg.pin_max == 0 {
+        bail!("pin length must be >= 1");
+    }
+    if cfg.pin_min > cfg.pin_max {
+        bail!("pin min cannot exceed pin max");
+    }
+    if cfg.lock_threshold == 0 {
+        bail!("lock threshold must be > 0");
+    }
+    if cfg.lock_duration == 0 {
+        bail!("lock duration must be > 0");
+    }
+    if cfg.enable_bayes_endpoint && cfg.bayes_token.as_deref().unwrap_or("").is_empty() {
+        bail!("ULTRASAFE_BAYES_TOKEN must be set when bayes endpoint is enabled");
+    }
+    Ok(cfg)
+}

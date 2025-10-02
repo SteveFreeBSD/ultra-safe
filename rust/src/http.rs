@@ -1,13 +1,35 @@
 //! Axum HTTP server: routes, SSE, GraphQL, CORS
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
-use axum::{Router, routing::{get, post, any}, extract::{State, ConnectInfo, Request}, response::{IntoResponse, Response, sse::{Event, Sse}}, http::{HeaderMap, HeaderValue, StatusCode, Method}, Json};
+use axum::{
+    extract::{ConnectInfo, State},
+    http::{header::CONTENT_TYPE, HeaderMap, HeaderValue, Request, StatusCode},
+    response::{
+        sse::{Event, Sse},
+        IntoResponse, Response,
+    },
+    routing::{any, get, post},
+    Json, Router,
+};
 use futures::{Stream, StreamExt};
+use once_cell::sync::Lazy;
+use serde::Serialize;
 use serde_json::json;
-use tokio_stream::{wrappers::BroadcastStream, StreamMap};
+use tokio_stream::wrappers::BroadcastStream;
+use tracing::{error, warn};
 
-use crate::state::{App, SseFrame, now_ts, normalize_msg};
+use crate::state::{now_ts, App, BayesSnapshot, SseFrame};
 use regex::Regex;
+
+static GRAPHQL_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
+    r#"crack\s*\(\s*pin\s*:\s*\"([0-9]{1,8})\"\s*\)"#,
+) {
+    Ok(re) => Some(re),
+    Err(err) => {
+        error!(?err, "failed to compile GraphQL regex");
+        None
+    }
+});
 
 pub fn app_router(app: App) -> Router {
     let cors_layer = axum::middleware::from_fn(cors_mw);
@@ -21,13 +43,18 @@ pub fn app_router(app: App) -> Router {
         .route("/attack", post(post_event))
         .route("/reset", get(reset))
         .route("/graphql", post(graphql))
+        .route("/bayes-update", post(bayes_update))
+        .route("/metrics", get(metrics))
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
         .with_state(app)
         .layer(cors_layer)
 }
 
-async fn cors_mw(mut req: Request, next: axum::middleware::Next) -> Result<Response, Response> {
+async fn cors_mw(
+    req: Request<axum::body::Body>,
+    next: axum::middleware::Next,
+) -> Result<Response, Response> {
     // Preflight handled explicitly in options_preflight
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
@@ -38,19 +65,27 @@ async fn cors_mw(mut req: Request, next: axum::middleware::Next) -> Result<Respo
 fn apply_common_headers(headers: &mut HeaderMap) {
     headers.insert("Access-Control-Allow-Origin", HeaderValue::from_static("*"));
     headers.insert("Vary", HeaderValue::from_static("Origin"));
-    headers.insert("Access-Control-Allow-Methods", HeaderValue::from_static("GET, POST, OPTIONS"));
-    headers.insert("Access-Control-Allow-Headers", HeaderValue::from_static("Content-Type"));
-    headers.insert("Access-Control-Allow-Private-Network", HeaderValue::from_static("true"));
+    headers.insert(
+        "Access-Control-Allow-Methods",
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        "Access-Control-Allow-Headers",
+        HeaderValue::from_static("Content-Type"),
+    );
+    headers.insert(
+        "Access-Control-Allow-Private-Network",
+        HeaderValue::from_static("true"),
+    );
     headers.insert("Access-Control-Max-Age", HeaderValue::from_static("600"));
     headers.insert("Cache-Control", HeaderValue::from_static("no-cache"));
 }
 
 async fn options_preflight() -> Response {
-    let mut res = Response::builder()
-        .status(StatusCode::NO_CONTENT)
-        .header("Content-Length", "0")
-        .body(axum::body::Body::empty())
-        .unwrap();
+    let mut res = Response::new(axum::body::Body::empty());
+    *res.status_mut() = StatusCode::NO_CONTENT;
+    res.headers_mut()
+        .insert("Content-Length", HeaderValue::from_static("0"));
     apply_common_headers(res.headers_mut());
     res
 }
@@ -63,8 +98,14 @@ async fn stats(State(app): State<App>) -> impl IntoResponse {
     Json(app.stats_json().await)
 }
 
-async fn reset(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String,String>>) -> impl IntoResponse {
-    let full = q.get("full").map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes") ).unwrap_or(false);
+async fn reset(
+    State(app): State<App>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let full = q
+        .get("full")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
+        .unwrap_or(false);
     if full {
         let mut st = app.state.write().await;
         *st = Default::default();
@@ -77,45 +118,192 @@ async fn reset(State(app): State<App>, axum::extract::Query(q): axum::extract::Q
         st.cracked = false;
         st.winner = None;
     }
-    drop(app.start_round().await);
+    let _ = app.start_round().await;
     Json(json!({"ok": true}))
 }
 
 #[derive(serde::Deserialize)]
-struct AttemptIn { msg: String, #[serde(default)] ip: Option<String> }
-
-async fn post_event(State(app): State<App>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<AttemptIn>, req: Request) -> impl IntoResponse {
-    let ip = body.ip.unwrap_or_else(|| addr.ip().to_string());
-    // HTTP version string
-    let proto = match req.version() {
-        hyper::Version::HTTP_09 => "HTTP/0.9",
-        hyper::Version::HTTP_10 => "HTTP/1.0",
-        hyper::Version::HTTP_11 => "HTTP/1.1",
-        hyper::Version::HTTP_2 => "HTTP/2",
-        hyper::Version::HTTP_3 => "HTTP/3",
-        _ => "HTTP/1.1",
-    }.to_string();
-    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-    let port = Some(app.cfg.port);
-    let (_ok, _locked, _msg) = app.process_attempt(ip, body.msg, "HTTP1", ua, &proto, port).await;
-    (StatusCode::NO_CONTENT, "")
+struct AttemptIn {
+    msg: String,
+    #[serde(default)]
+    ip: Option<String>,
 }
 
-async fn graphql(State(app): State<App>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<serde_json::Value>) -> impl IntoResponse {
-    let q = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
-    let re = Regex::new(r#"crack\s*\(\s*pin\s*:\s*\"([0-9]{1,8})\"\s*\)"#).unwrap();
-    let Some(cap) = re.captures(q) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"errors":[{"message":"bad_request"}]})));
+async fn post_event(
+    State(app): State<App>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(body): Json<AttemptIn>,
+) -> impl IntoResponse {
+    let ip = body.ip.unwrap_or_else(|| addr.ip().to_string());
+    let proto = "HTTP/1.1".to_string();
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let port = Some(app.cfg.port);
+    let outcome = app
+        .process_attempt(ip, body.msg, "HTTP1", ua, &proto, port)
+        .await;
+    let response = if app.cfg.feedback_higher_lower {
+        (StatusCode::OK, Json(outcome)).into_response()
+    } else {
+        StatusCode::NO_CONTENT.into_response()
     };
-    let pin = cap.get(1).unwrap().as_str().to_string();
+    response
+}
+
+async fn graphql(
+    State(app): State<App>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let q = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(re) = &*GRAPHQL_REGEX else {
+        error!("GraphQL regex unavailable");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"errors":[{"message":"unavailable"}]})),
+        );
+    };
+    let Some(cap) = re.captures(q) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"errors":[{"message":"bad_request"}]})),
+        );
+    };
+    let Some(pin_match) = cap.get(1) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"errors":[{"message":"bad_request"}]})),
+        );
+    };
+    let pin = pin_match.as_str().to_string();
     let ip = addr.ip().to_string();
-    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-    let (ok, locked, msg) = app.process_attempt(ip, pin, "GraphQL", ua, "GraphQL", Some(app.cfg.port)).await;
-    let resp = json!({"data": {"crack": {"ok": ok, "round": app.state.read().await.round, "cracked": app.state.read().await.cracked, "locked": locked}}});
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let outcome = app
+        .process_attempt(ip, pin, "GraphQL", ua, "GraphQL", Some(app.cfg.port))
+        .await;
+    let resp = json!({"data": {"crack": {"ok": outcome.ok, "round": outcome.round, "cracked": outcome.cracked, "locked": outcome.locked}}});
     (StatusCode::OK, Json(resp))
 }
 
-async fn sse(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
+async fn bayes_update(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
+    if !app.cfg.enable_bayes_endpoint {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "bayes_disabled"})),
+        );
+    }
+
+    let expected = match app.cfg.bayes_token.as_deref() {
+        Some(token) if !token.is_empty() => token,
+        _ => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "bayes_token_missing"})),
+            )
+        }
+    };
+
+    let auth_header = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let provided = auth_header.strip_prefix("Bearer ").unwrap_or(auth_header);
+    if provided != expected {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        );
+    }
+
+    let now = now_ts();
+    if !app.consume_bayes_quota(now).await {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "rate_limited"})),
+        );
+    }
+
+    let snapshot = match app.bayes_snapshot().await {
+        Some(s) => s,
+        None => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "unavailable"})),
+            )
+        }
+    };
+
+    let BayesSnapshot {
+        round,
+        pin_len,
+        remaining,
+        entropy_bits,
+        samples,
+        last_update_ts,
+    } = snapshot;
+
+    let response = json!({
+        "round": round,
+        "pin_len": pin_len,
+        "remaining": remaining,
+        "entropy_bits": entropy_bits,
+        "samples": samples,
+        "last_update_ts": last_update_ts,
+        "ts": now,
+    });
+    (StatusCode::OK, Json(response))
+}
+
+async fn metrics(State(app): State<App>) -> Response {
+    if !app.cfg.enable_metrics_game {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "metrics_disabled"})),
+        )
+            .into_response();
+    }
+
+    match app.gather_metrics() {
+        Some(text) => {
+            let mut response = Response::new(axum::body::Body::from(text));
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+            );
+            response
+        }
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "metrics_unavailable"})),
+        )
+            .into_response(),
+    }
+}
+
+fn build_sse_event(event: &'static str, value: serde_json::Value, context: &str) -> Option<Event> {
+    serialize_json(&value, context).map(|data| Event::default().event(event).data(data))
+}
+
+fn serialize_json<T: Serialize>(value: &T, context: &str) -> Option<String> {
+    match serde_json::to_string(value) {
+        Ok(json) => Some(json),
+        Err(err) => {
+            error!(%context, ?err, "failed to serialize SSE payload");
+            None
+        }
+    }
+}
+
+async fn sse(
+    State(app): State<App>,
+) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
     // Prepare a stream of SSE events from broadcast channel
     let rx = app.tx.subscribe();
     let bstream = BroadcastStream::new(rx).filter_map(|res| async move { res.ok() });
@@ -125,21 +313,50 @@ async fn sse(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, std
     });
 
     // Send initial hello and stats (and retry)
-    let hello = Event::default().event("hello").data(serde_json::to_string(&json!({"type":"hello","ts": now_ts(),"data": {"message":"welcome"}})).unwrap());
-    let init = Event::default().event("stats").data(serde_json::to_string(&json!({"type":"stats","ts": now_ts(),"data": app.stats_json().await})).unwrap());
-    let init_stream = futures::stream::iter(vec![
-        Ok::<_, std::convert::Infallible>(Event::default().retry(Duration::from_millis(2000))),
-        Ok(hello),
-        Ok(init),
-    ]);
+    let mut init_events: Vec<Result<Event, std::convert::Infallible>> = vec![Ok(
+        Event::default().retry(Duration::from_millis(2000)),
+    )];
+    if let Some(event) = build_sse_event(
+        "hello",
+        json!({"type":"hello","ts": now_ts(),"data": {"message":"welcome"}}),
+        "sse hello",
+    ) {
+        init_events.push(Ok(event));
+    }
+    if let Some(event) = build_sse_event(
+        "stats",
+        json!({"type":"stats","ts": now_ts(),"data": app.stats_json().await}),
+        "sse stats",
+    ) {
+        init_events.push(Ok(event));
+    }
+    let init_stream = futures::stream::iter(init_events);
 
     // Also prime recent events
-    let recent = { app.state.read().await.events.iter().rev().take(10).cloned().collect::<Vec<_>>() };
+    let recent = {
+        app.state
+            .read()
+            .await
+            .events
+            .iter()
+            .rev()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     let mut primed: Vec<Result<Event, std::convert::Infallible>> = Vec::new();
-    for e in recent { let payload = json!({"type":"attack","ts": e.ts, "data": e}); primed.push(Ok(Event::default().event("message").data(serde_json::to_string(&payload).unwrap()))); }
+    for e in recent {
+        let payload = json!({"type":"attack","ts": e.ts, "data": e});
+        if let Some(event) = build_sse_event("message", payload, "sse recent attack") {
+            primed.push(Ok(event));
+        }
+    }
     let prime_stream = futures::stream::iter(primed);
 
     let full = init_stream.chain(prime_stream).chain(stream);
-    Sse::new(full).keep_alive(axum::response::sse::KeepAlive::new().interval(Duration::from_secs(15)).text(": keepalive"))
+    Sse::new(full).keep_alive(
+        axum::response::sse::KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text(": keepalive"),
+    )
 }
-
