@@ -3,16 +3,17 @@
 
 #[cfg(feature = "h3")]
 pub mod imp {
+    use crate::state::App;
+    use ::http::{HeaderValue, Method, Response, StatusCode};
     use anyhow::{Context, Result};
-    use crate::state::{now_ts, App};
     use bytes::Bytes;
-    use futures::StreamExt;
-    use h3::server::Server;
+    use h3::server;
     use h3_quinn::Connection;
-    use http::{Method, Request, Response, StatusCode};
-    use quinn::{Endpoint, ServerConfig};
-    use std::{net::SocketAddr, sync::Arc, time::Duration};
-    use tracing::{error, info, warn};
+    use quinn::crypto::rustls::QuicServerConfig;
+    use quinn::{Endpoint, Incoming, ServerConfig};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use std::{future::IntoFuture, net::SocketAddr, sync::Arc};
+    use tracing::{error, info};
 
     pub async fn start_h3(app: App, host: String, port: u16, cert_der: Vec<u8>, key_der: Vec<u8>) {
         if let Err(err) = start_inner(app, host, port, cert_der, key_der).await {
@@ -27,49 +28,58 @@ pub mod imp {
         cert_der: Vec<u8>,
         key_der: Vec<u8>,
     ) -> Result<()> {
-        let addr: SocketAddr = format!("{}:{}", host, port)
+        let addr: SocketAddr = format!("{host}:{port}")
             .parse()
             .with_context(|| "invalid H3 bind address")?;
         let server_config = configure_server(cert_der, key_der)?;
-        let (_endpoint, mut incoming) = Endpoint::server(server_config, addr)
+        let endpoint = Endpoint::server(server_config, addr)
             .with_context(|| "failed to start QUIC endpoint")?;
-        info!("UltraSafe H3 listening", host = %host, port);
+        info!(host = %host, port = port, "UltraSafe H3 listening");
         tokio::spawn(async move {
-            while let Some(conn) = incoming.next().await {
-                match conn.await {
-                    Ok(new_conn) => {
-                        let app = app.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = handle_connection(app, new_conn).await {
-                                error!(?err, "h3 connection error");
-                            }
-                        });
+            while let Some(incoming) = endpoint.accept().await {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = handle_connection(app, incoming).await {
+                        error!(?err, "h3 connection error");
                     }
-                    Err(err) => warn!(?err, "failed to accept H3 connection"),
-                }
+                });
             }
         });
         Ok(())
     }
 
     fn configure_server(cert_der: Vec<u8>, key_der: Vec<u8>) -> Result<ServerConfig> {
-        let cert = rustls::Certificate(cert_der);
-        let key = rustls::PrivateKey(key_der);
+        let cert = CertificateDer::from(cert_der);
+        let key: PrivateKeyDer<'static> = PrivatePkcs8KeyDer::from(key_der).into();
         let mut tls_config = rustls::ServerConfig::builder()
-            .with_safe_defaults()
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)
             .with_context(|| "failed to configure H3 certificate")?;
         tls_config.alpn_protocols = vec![b"h3".to_vec()];
-        Ok(ServerConfig::with_crypto(Arc::new(tls_config)))
+        let quic_config = QuicServerConfig::try_from(tls_config)
+            .with_context(|| "failed to build QUIC TLS config")?;
+        Ok(ServerConfig::with_crypto(Arc::new(quic_config)))
     }
 
-    async fn handle_connection(app: App, conn: quinn::Connection) -> Result<()> {
-        let mut h3_conn = Server::new(Connection::new(conn))
+    async fn handle_connection(app: App, incoming: Incoming) -> Result<()> {
+        let conn = incoming
+            .into_future()
+            .await
+            .with_context(|| "failed to establish QUIC connection")?;
+        let quinn_conn = Connection::new(conn);
+        let mut h3_conn = server::builder()
+            .build(quinn_conn)
             .await
             .with_context(|| "failed to negotiate H3 connection")?;
-        while let Some(result) = h3_conn.accept().await {
-            let (req, mut stream) = result.with_context(|| "failed to accept H3 stream")?;
+        while let Some(resolver) = h3_conn
+            .accept()
+            .await
+            .with_context(|| "failed to accept H3 stream")?
+        {
+            let (req, mut stream) = resolver
+                .resolve_request()
+                .await
+                .with_context(|| "failed to resolve H3 request")?;
             let (parts, _body) = req.into_parts();
             let path = parts.uri.path().to_string();
             let method = parts.method.clone();
@@ -81,10 +91,8 @@ pub mod imp {
                 .headers
                 .get("content-type")
                 .cloned()
-                .unwrap_or_else(|| http::HeaderValue::from_static("application/json"));
-            response
-                .headers_mut()
-                .insert("content-type", content_type);
+                .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+            response.headers_mut().insert("content-type", content_type);
 
             stream
                 .send_response(response)
@@ -104,26 +112,26 @@ pub mod imp {
 
     async fn route(app: &App, method: Method, path: String) -> Response<Vec<u8>> {
         match (method, path.as_str()) {
-            (Method::GET, "/health") => {
-                json_response(http::StatusCode::OK, b"{\"ok\":true}".to_vec())
-            }
+            (Method::GET, "/health") => json_response(StatusCode::OK, b"{\"ok\":true}".to_vec()),
             (Method::GET, "/stats") => match serde_json::to_vec(&app.stats_json().await) {
-                Ok(bytes) => json_response(http::StatusCode::OK, bytes),
+                Ok(bytes) => json_response(StatusCode::OK, bytes),
                 Err(err) => {
                     error!(?err, "failed to serialize stats for H3");
-                    json_response(http::StatusCode::INTERNAL_SERVER_ERROR, b"{}".to_vec())
+                    json_response(StatusCode::INTERNAL_SERVER_ERROR, b"{}".to_vec())
                 }
             },
             // SSE over h3 is non-trivial; omit for minimal demo
-            _ => json_response(http::StatusCode::NOT_FOUND, b"{}".to_vec()),
+            _ => json_response(StatusCode::NOT_FOUND, b"{}".to_vec()),
         }
     }
 
     fn json_response(status: StatusCode, body: Vec<u8>) -> Response<Vec<u8>> {
         let mut res = Response::new(body);
         *res.status_mut() = status;
-        res.headers_mut()
-            .insert("content-type", http::HeaderValue::from_static("application/json"));
+        res.headers_mut().insert(
+            "content-type",
+            http::HeaderValue::from_static("application/json"),
+        );
         res
     }
 }
@@ -132,6 +140,7 @@ pub mod imp {
 pub mod imp {
     use crate::state::App;
     use tracing::info;
+    #[allow(dead_code)]
     pub async fn start_h3(
         _app: App,
         _host: String,

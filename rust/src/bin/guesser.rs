@@ -3,18 +3,17 @@ use futures_util::StreamExt;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use std::io::{self, Write};
-use std::{
-    collections::HashSet,
-    error::Error,
-    process,
-    str::FromStr,
-    time::{Duration, Instant},
+use std::{collections::HashSet, error::Error, process, str::FromStr, time::Duration};
+use tokio::{
+    sync::mpsc,
+    task::JoinHandle,
+    time::{interval, sleep, MissedTickBehavior},
 };
-use tokio::{sync::mpsc, task::JoinHandle, time::sleep};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-#[path = "../guesser.rs"] mod guesser;
+#[path = "../guesser.rs"]
+mod guesser;
 
 use guesser::{CandidateSpace, Feedback, GuessResponse, StatsSnapshot, StrategyKind};
 
@@ -49,7 +48,7 @@ struct Args {
     #[arg(long, value_enum, default_value_t = StrategyKind::Binary, help = "Strategy")]
     strategy: StrategyKind,
 
-    #[arg(long, default_value_t = 8.0, help = "Requests per second throttle")]
+    #[arg(long, default_value_t = 20.0, help = "Requests per second throttle")]
     rate: f64,
 
     #[arg(long, default_value_t = 256, help = "Stop after N guesses")]
@@ -64,7 +63,11 @@ struct Args {
     #[arg(long, default_value_t = String::from(DEFAULT_TRAPS), help = "Comma-separated trap PINs")]
     traps: String,
 
-    #[arg(long, default_value_t = 1000, help = "Sleep between locked responses (ms)")]
+    #[arg(
+        long,
+        default_value_t = 1000,
+        help = "Sleep between locked responses (ms)"
+    )]
     lock_sleep_ms: u64,
 
     #[arg(long, help = "Bearer token for /bayes-update (optional)")]
@@ -81,6 +84,9 @@ struct Args {
 
     #[arg(long, help = "Less verbose logging")]
     quiet: bool,
+
+    #[arg(long, help = "Run 20 guesses then report the attempt count")]
+    test_run: bool,
 }
 
 fn parse_trap_list(raw: &str, pin_len: Option<usize>) -> HashSet<u32> {
@@ -132,6 +138,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         return run_cli(&args);
     }
 
+    let max_guesses = if args.test_run { 20 } else { args.max_guesses };
+
     if args.rate <= 0.0 {
         return Err("rate must be positive".into());
     }
@@ -172,48 +180,61 @@ async fn run() -> Result<(), Box<dyn Error>> {
     );
 
     let delay = Duration::from_secs_f64(1.0 / args.rate);
+    let mut ticker = interval(delay);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticker.tick().await;
+
     let mut attempt = 0usize;
-    let mut last_guess_time = Instant::now() - delay;
+    let mut cracked = false;
     let lock_sleep = Duration::from_millis(args.lock_sleep_ms);
 
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
     let mut sse_handle = spawn_sse_listener(sse_url.clone(), event_tx);
 
-    loop {
-        tokio::select! {
-            Some(event) = event_rx.recv() => {
-                match event {
-                    StreamEvent::Round { round, pin_len } => {
-                        info!(round, pin_len, "new round announced");
-                        space = CandidateSpace::new(
-                            pin_len,
-                            args.strategy,
-                            normalize_traps(trap_seed.clone(), pin_len),
-                        );
-                        attempt = 0;
-                        last_guess_time = Instant::now() - delay;
+    let mut sse_active = sse_handle.is_some();
+
+    'outer: loop {
+        if sse_active {
+            tokio::select! {
+                maybe_event = event_rx.recv() => {
+                    match maybe_event {
+                        Some(event) => {
+                            match event {
+                                StreamEvent::Round { round, pin_len } => {
+                                    info!(round, pin_len, "new round announced");
+                                    space = CandidateSpace::new(
+                                        pin_len,
+                                        args.strategy,
+                                        normalize_traps(trap_seed.clone(), pin_len),
+                                    );
+                                    attempt = 0;
+                                }
+                                StreamEvent::Lockdown { until } => {
+                                    let remaining = until.saturating_sub(current_ts());
+                                    warn!(remaining, "lockdown in effect");
+                                }
+                                StreamEvent::Win => info!("round resolved"),
+                            }
+                            continue 'outer;
+                        }
+                        None => {
+                            sse_active = false;
+                            continue 'outer;
+                        }
                     }
-                    StreamEvent::Lockdown { until } => {
-                        let remaining = until.saturating_sub(current_ts());
-                        warn!(remaining, "lockdown in effect");
-                    }
-                    StreamEvent::Win => info!("round resolved"),
                 }
-                continue;
+                _ = ticker.tick() => {}
             }
-            else => {
-                // fall through when no SSE event
-            }
-        }
-        if attempt >= args.max_guesses {
-            return Err(format!("exceeded max guesses ({})", args.max_guesses).into());
+        } else {
+            ticker.tick().await;
         }
 
-        let elapsed = last_guess_time.elapsed();
-        if delay > elapsed {
-            sleep(delay - elapsed).await;
+        if attempt >= max_guesses {
+            if args.test_run {
+                break;
+            }
+            return Err(format!("exceeded max guesses ({max_guesses})").into());
         }
-        last_guess_time = Instant::now();
 
         let guess = match space.select_next() {
             Some(g) => g,
@@ -231,7 +252,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 "server locked; backing off"
             );
             sleep(lock_sleep).await;
-            continue;
+            continue 'outer;
         }
 
         attempt += 1;
@@ -246,6 +267,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         space.apply_feedback(guess_value, &feedback);
 
         if feedback.ok {
+            cracked = true;
             info!(attempts = attempt, guess = %guess, "PIN cracked");
             break;
         }
@@ -279,6 +301,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     if let Some(handle) = sse_handle.take() {
         handle.abort();
+    }
+
+    if args.test_run {
+        println!("test run finished after {attempt} guesses (cracked: {cracked})");
     }
     Ok(())
 }
@@ -381,10 +407,7 @@ fn run_cli(args: &Args) -> Result<(), Box<dyn Error>> {
                                 continue;
                             }
                             Feedback {
-                                bulls_cows: Some(guesser::BullsCowsHint {
-                                    bulls,
-                                    cows,
-                                }),
+                                bulls_cows: Some(guesser::BullsCowsHint { bulls, cows }),
                                 ..Default::default()
                             }
                         } else {
@@ -437,7 +460,6 @@ fn parse_cli_bulls_cows(s: &str) -> (Option<u8>, Option<u8>) {
 
     (bulls, cows)
 }
-
 
 fn normalize_urls(url: &str) -> (String, String) {
     if url.ends_with("/event") || url.ends_with("/attack") {
@@ -502,7 +524,7 @@ async fn submit_guess(
         }
         status => {
             let text = resp.text().await.unwrap_or_default();
-            Err(format!("server responded with {}: {}", status, text).into())
+            Err(format!("server responded with {status}: {text}").into())
         }
     }
 }
@@ -558,10 +580,10 @@ async fn sse_loop(url: &str, tx: mpsc::UnboundedSender<StreamEvent>) -> Result<(
                     };
                     if let Ok(text) = std::str::from_utf8(&chunk) {
                         for line in text.split('\n') {
-                            if line.starts_with("event:") {
-                                event = line[6..].trim().to_string();
-                            } else if line.starts_with("data:") {
-                                handle_sse_event(&event, line[5..].trim(), &tx);
+                            if let Some(rest) = line.strip_prefix("event:") {
+                                event = rest.trim().to_string();
+                            } else if let Some(rest) = line.strip_prefix("data:") {
+                                handle_sse_event(&event, rest.trim(), &tx);
                             }
                         }
                     }
@@ -627,7 +649,6 @@ fn handle_sse_event(event: &str, payload: &str, tx: &mpsc::UnboundedSender<Strea
     }
 }
 
-
 fn init_tracing(quiet: bool) {
     let default = if quiet { "warn" } else { "info" };
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
@@ -674,7 +695,7 @@ async fn fetch_bayes_update(
         }
         status => {
             let text = resp.text().await.unwrap_or_default();
-            Err(format!("bayes update failed ({}): {}", status, text).into())
+            Err(format!("bayes update failed ({status}): {text}").into())
         }
     }
 }

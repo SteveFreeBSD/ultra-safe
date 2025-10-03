@@ -31,14 +31,16 @@ anyhow = "1"
 thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+http = "1.0"
 
 # Optional HTTP/3 / TLS pieces (only compiled with feature = "h3")
-quinn = { version = "0.10", optional = true }
+quinn = { version = "0.11", optional = true }
 h3 = { package = "h3", version = "0.0.8", optional = true }
-h3-quinn = { version = "0.0.8", optional = true }
+h3-quinn = { version = "0.0.10", optional = true }
 rcgen = { version = "0.12", optional = true }
-rustls = { version = "0.21", optional = true }
+rustls = { version = "0.23", optional = true }
 clap = { version = "4.5.48", features = ["derive"] }
+dashmap = "6.1.0"
 
 [dev-dependencies]
 tokio = { version = "1.39", features = ["rt-multi-thread", "macros", "time", "signal"] }

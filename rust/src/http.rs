@@ -2,14 +2,15 @@
 use std::{net::SocketAddr, time::Duration};
 
 use axum::{
+    extract::DefaultBodyLimit,
     extract::{ConnectInfo, State},
-    http::{header, HeaderMap, HeaderValue, Request, StatusCode, header::HeaderName},
+    http::{header, header::HeaderName, HeaderMap, HeaderValue, Request, StatusCode},
     response::{
         sse::{Event, Sse},
         IntoResponse, Response,
     },
     routing::{any, get, post},
-    Json, Router, extract::DefaultBodyLimit,
+    Json, Router,
 };
 use futures::{Stream, StreamExt};
 use once_cell::sync::Lazy;
@@ -21,15 +22,16 @@ use tracing::{error, warn};
 use crate::state::{now_ts, App, BayesSnapshot, SseFrame};
 use regex::Regex;
 
-static GRAPHQL_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
-    r#"crack\s*\(\s*pin\s*:\s*\"([0-9]{1,8})\"\s*)"#,
-) {
-    Ok(re) => Some(re),
-    Err(err) => {
-        error!(?err, "failed to compile GraphQL regex");
-        None
-    }
-});
+static GRAPHQL_REGEX: Lazy<Option<Regex>> =
+    Lazy::new(
+        || match Regex::new(r#"crack\s*\(\s*pin\s*:\s*"([0-9]{1,8})"\s*\)"#) {
+            Ok(re) => Some(re),
+            Err(err) => {
+                error!(?err, "failed to compile GraphQL regex");
+                None
+            }
+        },
+    );
 
 static GUESS_PAYLOAD_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(r"^[0-9]{4,6}$") {
     Ok(re) => Some(re),
@@ -68,15 +70,15 @@ async fn cors_mw(
 
     if let Some(origin) = origin {
         if let Ok(origin_str) = origin.to_str() {
-            if app.cfg.allowed_origins.contains(&"*".to_string()) || app.cfg.allowed_origins.contains(&origin_str.to_string()) {
-                res.headers_mut().insert(
-                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
-                    origin,
-                );
+            if app.cfg.allowed_origins.contains(&"*".to_string())
+                || app.cfg.allowed_origins.contains(&origin_str.to_string())
+            {
+                res.headers_mut()
+                    .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
             }
         }
     }
-    
+
     apply_common_headers(res.headers_mut());
     Ok(res)
 }
@@ -95,11 +97,23 @@ fn apply_common_headers(headers: &mut HeaderMap) {
         HeaderName::from_static("access-control-allow-private-network"),
         HeaderValue::from_static("true"),
     );
-    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000; includeSubDomains"));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'"));
+    headers.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'self'"),
+    );
 }
 
 async fn options_preflight() -> Response {
@@ -159,7 +173,11 @@ async fn post_event(
     if let Some(re) = &*GUESS_PAYLOAD_REGEX {
         if !re.is_match(&body.msg) {
             warn!(guess = %body.msg, "invalid guess payload");
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "bad_request"})),
+            )
+                .into_response();
         }
     }
 
@@ -173,12 +191,7 @@ async fn post_event(
     let outcome = app
         .process_attempt(ip, body.msg, "HTTP1", ua, &proto, port)
         .await;
-    let response = if app.cfg.feedback_higher_lower {
-        (StatusCode::OK, Json(outcome)).into_response()
-    } else {
-        StatusCode::NO_CONTENT.into_response()
-    };
-    response
+    (StatusCode::OK, Json(outcome)).into_response()
 }
 
 async fn graphql(
@@ -341,9 +354,8 @@ async fn sse(
     });
 
     // Send initial hello and stats (and retry)
-    let mut init_events: Vec<Result<Event, std::convert::Infallible>> = vec![Ok(
-        Event::default().retry(Duration::from_millis(2000)),
-    )];
+    let mut init_events: Vec<Result<Event, std::convert::Infallible>> =
+        vec![Ok(Event::default().retry(Duration::from_millis(2000)))];
     if let Some(event) = build_sse_event(
         "hello",
         json!({"type":"hello","ts": now_ts(),"data": {"message":"welcome"}}),

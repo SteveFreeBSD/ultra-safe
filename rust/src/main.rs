@@ -67,27 +67,22 @@ async fn main() -> Result<()> {
         #[cfg(feature = "h3")]
         {
             match rcgen::generate_simple_self_signed(vec![app.cfg.h3_host.clone()]) {
-                Ok(cert) => {
-                    match (cert.serialize_der(), cert.serialize_private_key_der()) {
-                        (Ok(cert_der), key_der) => {
-                            let app2 = app.clone();
-                            tokio::spawn(async move {
-                                if let Err(err) = h3::imp::start_h3(
-                                    app2,
-                                    app.cfg.h3_host.clone(),
-                                    app.cfg.h3_port,
-                                    cert_der,
-                                    key_der,
-                                )
-                                .await
-                                {
-                                    error!(?err, "HTTP/3 server failed");
-                                }
-                            });
-                        }
-                        (Err(err), _) => warn!(?err, "failed to serialize H3 certificate"),
+                Ok(cert) => match (cert.serialize_der(), cert.serialize_private_key_der()) {
+                    (Ok(cert_der), key_der) => {
+                        let app2 = app.clone();
+                        tokio::spawn(async move {
+                            h3::imp::start_h3(
+                                app2,
+                                app.cfg.h3_host.clone(),
+                                app.cfg.h3_port,
+                                cert_der,
+                                key_der,
+                            )
+                            .await;
+                        });
                     }
-                }
+                    (Err(err), _) => warn!(?err, "failed to serialize H3 certificate"),
+                },
                 Err(err) => warn!(?err, "failed to generate H3 certificate"),
             }
         }
@@ -169,6 +164,8 @@ fn build_config(test_mode: bool) -> Result<Config> {
         cfg.host = "127.0.0.1".to_string();
         cfg.port = 8088;
         cfg.pin_env = Some("123456".to_string());
+        cfg.pin_min = 6;
+        cfg.pin_max = 6;
         cfg.feedback_higher_lower = true;
         cfg.feedback_bulls_cows = true;
         cfg.enable_metrics_game = true;
@@ -183,7 +180,9 @@ where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
     match env::var(key) {
-        Ok(val) => val.parse::<T>().with_context(|| format!("invalid value for {key}")),
+        Ok(val) => val
+            .parse::<T>()
+            .with_context(|| format!("invalid value for {key}")),
         Err(env::VarError::NotPresent) => Ok(default),
         Err(err) => Err(err).with_context(|| format!("failed to read {key}")),
     }
@@ -191,9 +190,7 @@ where
 
 fn parse_bool(key: &str) -> bool {
     matches!(
-        env::var(key)
-            .ok()
-            .as_deref(),
+        env::var(key).ok().as_deref(),
         Some("1" | "true" | "TRUE" | "yes" | "on")
     )
 }

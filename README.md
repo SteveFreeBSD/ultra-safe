@@ -95,3 +95,11 @@ Notes
 - SSE sends a `hello` and initial `stats` snapshot on connect, then `message` events for each attempt. Keepalive comment every 15s `: keepalive`.
 - Ingest normalizes and stores events as `{ ts, ip, ok, msg }` (ts = unix seconds). Success uses `ok: true`.
 - Everything is memory-only. Event log capped at 1000 entries. `GET /reset` wipes state without dropping SSE clients.
+
+Documentation & Workflow
+-------------------------
+- Workflow guidelines, milestone status, and branch note templates now live under [`docs/`](docs/).
+- Before starting work, read [`docs/README.md`](docs/README.md) for the daily checklist and documentation cadence.
+- Keep [`docs/milestone-log.md`](docs/milestone-log.md) current so interrupted work can resume cleanly.
+- Pull requests must use the template at [`.github/pull_request_template.md`](.github/pull_request_template.md).
+- Run `scripts/check.sh` to execute the standard `fmt` + `clippy` + `test` cycle before opening a PR.

@@ -95,10 +95,10 @@ impl SqliteStore {
 
 #[cfg(feature = "persistence_sqlite")]
 fn ensure_column(conn: &Connection, name: &str, decl: &str) -> SqlResult<()> {
-    let sql = format!("ALTER TABLE guesses ADD COLUMN {} {}", name, decl);
+    let sql = format!("ALTER TABLE guesses ADD COLUMN {name} {decl}");
     match conn.execute(&sql, []) {
         Ok(_) => Ok(()),
-        Err(rusqlite::Error::SqliteFailure(err, Some(msg)))
+        Err(rusqlite::Error::SqliteFailure(_err, Some(msg)))
             if msg.contains("duplicate column name") =>
         {
             Ok(())

@@ -1,5 +1,5 @@
-use rand::Rng;
 use clap::ValueEnum;
+use rand::Rng;
 use serde::Deserialize;
 use std::{collections::HashSet, fmt, str::FromStr};
 
@@ -239,12 +239,7 @@ impl CandidateSpace {
         if start > self.high {
             return None;
         }
-        for val in start..=self.high {
-            if self.is_available(val) {
-                return Some(val);
-            }
-        }
-        None
+        (start..=self.high).find(|&val| self.is_available(val))
     }
 
     fn find_nearest(&self, target: u32) -> Option<u32> {

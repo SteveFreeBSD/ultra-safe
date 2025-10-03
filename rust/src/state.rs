@@ -40,7 +40,9 @@ pub struct Config {
     pub round_cooldown: i64,
 
     pub enable_h3: bool,
+    #[cfg_attr(not(feature = "h3"), allow(dead_code))]
     pub h3_host: String,
+    #[cfg_attr(not(feature = "h3"), allow(dead_code))]
     pub h3_port: u16,
 
     pub feedback_higher_lower: bool,
@@ -393,14 +395,12 @@ impl GameMetrics {
 pub enum CircuitBreakerState {
     Closed,
     Open,
-    HalfOpen,
 }
 
 #[derive(Debug, Clone)]
 pub struct CircuitBreaker {
     pub state: CircuitBreakerState,
     pub consecutive_failures: u32,
-    pub last_failure_ts: i64,
     pub open_until: i64,
 }
 
@@ -409,7 +409,6 @@ impl Default for CircuitBreaker {
         Self {
             state: CircuitBreakerState::Closed,
             consecutive_failures: 0,
-            last_failure_ts: 0,
             open_until: 0,
         }
     }
@@ -674,6 +673,19 @@ impl App {
         self.metrics.as_ref().and_then(|m| m.gather())
     }
 
+    fn compute_bulls_cows(&self, secret: &str, guess: &str) -> (u8, u8) {
+        if secret.len() != guess.len() {
+            return (0, 0);
+        }
+
+        if !secret.chars().all(|c| c.is_ascii_digit()) || !guess.chars().all(|c| c.is_ascii_digit())
+        {
+            return (0, 0);
+        }
+
+        calc_bulls_cows_bytes(secret.as_bytes(), guess.as_bytes())
+    }
+
     pub async fn process_attempt(
         &self,
         ip: String,
@@ -744,7 +756,7 @@ impl App {
                 bulls: None,
                 cows: None,
             };
-            record_event(&mut *st, &evt);
+            record_event(&mut st, &evt);
             let _ = self.publish_message(evt.clone()).await;
             #[cfg(feature = "persistence_sqlite")]
             self.persist_attempt(&evt, &response, &mut st);
@@ -774,7 +786,7 @@ impl App {
 
         if self.cfg.feedback_bulls_cows {
             if let Some(guess_digits) = pin_digits(&msg) {
-                let (bulls, cows) = calc_bulls_cows(&secret_pin, guess_digits);
+                let (bulls, cows) = self.compute_bulls_cows(&secret_pin, guess_digits);
                 response.bulls = Some(bulls);
                 response.cows = Some(cows);
             }
@@ -804,7 +816,7 @@ impl App {
             bulls: response.bulls,
             cows: response.cows,
         };
-        record_event(&mut *st, &evt);
+        record_event(&mut st, &evt);
         if st.traps.contains(&evt.msg) {
             trap_payload = Some(
                 serde_json::json!({"type":"trap","ts": now, "data": {"ip": ip.clone(), "msg": msg.clone()}}),
@@ -1033,10 +1045,6 @@ fn write_digits(mut value: u32, out: &mut [u8]) {
     }
 }
 
-fn calc_bulls_cows(secret: &str, guess: &str) -> (u8, u8) {
-    calc_bulls_cows_bytes(secret.as_bytes(), guess.as_bytes())
-}
-
 fn calc_bulls_cows_bytes(secret: &[u8], guess: &[u8]) -> (u8, u8) {
     let mut bulls = 0u8;
     let mut secret_counts = [0u8; 10];
@@ -1117,6 +1125,13 @@ mod tests {
         app
     }
 
+    #[test]
+    fn compute_bulls_cows_counts_reordered_digits() {
+        let app = App::new(test_config("654321", false, true));
+        let (bulls, cows) = app.compute_bulls_cows("654321", "123456");
+        assert_eq!((bulls, cows), (0, 6));
+    }
+
     #[tokio::test]
     async fn guess_response_includes_higher_lower_feedback() {
         let app = prepared_app("555555", true, false).await;
@@ -1170,7 +1185,7 @@ mod tests {
         let guesses = [500_000_u32, 625_000, 562_500];
 
         for guess in guesses {
-            let payload = format!("{:06}", guess);
+            let payload = format!("{guess:06}");
             let resp = app
                 .process_attempt(
                     "2.2.2.2".to_string(),
@@ -1197,7 +1212,7 @@ mod tests {
         }
 
         let remaining = hi.saturating_sub(lo) + 1;
-        assert!(remaining <= 100_000, "remaining candidates {}", remaining);
+        assert!(remaining <= 100_000, "remaining candidates {remaining}");
     }
 
     #[tokio::test]
