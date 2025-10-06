@@ -86,4 +86,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Begin Milestone 6 (deployment packaging) with container/build artifact tooling
 - **Open issues / decisions**: Consider adding structured spans for SSE events if downstream log aggregation requires them
 
+### Milestone 6 – Deployment Packaging _(Done)_
+- **Summary**: deliver container/build artifacts suitable for production release
+- **Work since last update**:
+  - Added multi-stage Dockerfile, `.dockerignore`, and helper script for consistent image builds
+  - Authored deployment guide covering Docker usage, persistence mounts, and systemd service template
+  - Documented CI/build expectations and cross-linked packaging docs in the repo index
+  - Ran `./scripts/check.sh` to re-verify fmt/clippy/tests post-changes
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Kick off Milestone 7 (gameplay rules & client reference)
+- **Open issues / decisions**: Decide if CI should push images automatically or produce signed binaries for air-gapped installs
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

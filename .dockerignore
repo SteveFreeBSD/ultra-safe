@@ -1,0 +1,8 @@
+target
+.git
+.gitignore
+Dockerfile
+scripts/docker-build.sh
+
+# Exclude local artifacts
+*.log
