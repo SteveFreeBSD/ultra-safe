@@ -10,7 +10,7 @@ mod ws;
 
 use anyhow::{bail, Context, Result};
 use state::{App, Config};
-use std::{env, net::SocketAddr, time::Duration};
+use std::{env, net::SocketAddr, path::Path, time::Duration};
 use tokio::{net::TcpListener, signal};
 use tracing::{error, info, warn};
 
@@ -20,6 +20,12 @@ async fn main() -> Result<()> {
     let test_mode = args.iter().any(|a| a == "--test-mode");
 
     init_tracing(if test_mode { "debug" } else { "info" });
+
+    let env_file = load_env()?;
+    match env_file {
+        Some(path) => info!(path = %path, "loaded environment file"),
+        None => info!("using process environment (no .env file loaded)"),
+    }
 
     let cfg = build_config(test_mode)?;
     if test_mode {
@@ -127,6 +133,32 @@ fn init_tracing(level: &str) {
         .with_env_filter(env_filter)
         .with_target(false)
         .try_init();
+}
+
+fn load_env() -> Result<Option<String>> {
+    if let Ok(path) = env::var("ULTRASAFE_ENV_FILE") {
+        dotenvy::from_filename(&path)
+            .with_context(|| format!("failed to load env file from ULTRASAFE_ENV_FILE ({path})"))?;
+        return Ok(Some(path));
+    }
+
+    if let Ok(profile) = env::var("ULTRASAFE_ENV") {
+        let candidate = format!("config/{profile}.env");
+        if Path::new(&candidate).exists() {
+            dotenvy::from_filename(&candidate)
+                .with_context(|| format!("failed to load env profile '{profile}'"))?;
+            return Ok(Some(candidate));
+        } else {
+            warn!(profile = %profile, path = %candidate, "env profile not found, falling back");
+        }
+    }
+
+    if Path::new(".env").exists() {
+        dotenvy::from_filename(".env").context("failed to load .env file")?;
+        return Ok(Some(".env".to_string()));
+    }
+
+    Ok(None)
 }
 
 fn build_config(test_mode: bool) -> Result<Config> {

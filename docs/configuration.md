@@ -1,0 +1,77 @@
+# Configuration
+
+The Rust server is configured via environment variables. You can set them directly or let the server load a profile before startup.
+
+## Environment Loading
+
+The server uses `dotenvy` to hydrate the process environment before reading configuration. Sources are evaluated in order; the first readable file wins:
+
+1. **`ULTRASAFE_ENV_FILE`** - absolute or relative path to a specific `.env` file.
+
+   ```bash
+   ULTRASAFE_ENV_FILE=/path/to/custom.env cargo run
+   ```
+
+2. **`config/<ULTRASAFE_ENV>.env`** - named profile in the repository's `config/` directory.
+
+   ```bash
+   ULTRASAFE_ENV=dev cargo run          # loads config/dev.env if present
+   ULTRASAFE_ENV=prod cargo run -- --h3 # loads config/prod.env
+   ```
+
+3. **`.env`** in the project root.
+
+If none of the above exists, the server falls back to whatever variables are already present. The chosen file (or the absence of one) is logged on startup.
+
+### Creating a new profile
+
+Copy any existing file under `config/` and customise it:
+
+```bash
+cp config/dev.env config/my-lab.env
+ULTRASAFE_ENV=my-lab cargo run
+```
+
+## Bundled Profiles
+
+These ready-to-edit profiles live under `config/`:
+
+| File             | Use case                                                                 |
+| ---------------- | ------------------------------------------------------------------------ |
+| `config/dev.env` | Local development defaults: localhost bind, verbose feedback, metrics on. |
+| `config/test.env`| Integration or load testing: network bind, mixed feedback, metrics on.    |
+| `config/prod.env`| Hardened production example: public bind, minimal feedback, metrics off.  |
+
+Any file ending in `.env` will be picked up by the loader when referenced via `ULTRASAFE_ENV`.
+
+## Environment Variables
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `ULTRASAFE_ENV_FILE` | (unset) | Path to an explicit `.env` file to load before anything else. |
+| `ULTRASAFE_ENV` | (unset) | Profile name resolved to `config/<value>.env`. |
+| `ULTRASAFE_HOST` | `127.0.0.1` | Listen address for the HTTP server. |
+| `ULTRASAFE_PORT` | `8088` | TCP port for HTTP/1.1 and WS endpoints. |
+| `ULTRASAFE_WS_PATH` | `/ws` | WebSocket upgrade path. |
+| `ULTRASAFE_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS allow list; `*` for permissive dev mode. |
+| `ULTRASAFE_PIN` | (unset) | Fixed PIN for the round; omit to randomise every round. |
+| `ULTRASAFE_PIN_MIN` | `4` | Minimum PIN length in digits. |
+| `ULTRASAFE_PIN_MAX` | `6` | Maximum PIN length in digits. |
+| `ULTRASAFE_LOCK_WINDOW` | `5` | Sliding window (seconds) for lockout calculations. |
+| `ULTRASAFE_LOCK_THRESHOLD` | `80` | Number of attempts allowed inside the window. |
+| `ULTRASAFE_LOCK_DURATION` | `10` | Lockout duration in seconds once the threshold is hit. |
+| `ULTRASAFE_TRAPS` | `0000,1234,1111` | Comma-separated list of trap PINs that trigger lockdown feedback. |
+| `ULTRASAFE_ROUND_COOLDOWN` | `5` | Cooldown (seconds) after a win before the next round can start. |
+| `ULTRASAFE_ENABLE_H3` | `false` | Enable experimental HTTP/3 endpoint (requires `--features h3`). |
+| `ULTRASAFE_H3_HOST` | `127.0.0.1` | Bind host for the HTTP/3 listener. |
+| `ULTRASAFE_H3_PORT` | `8443` | Port for HTTP/3. |
+| `ULTRASAFE_FEEDBACK_HIGHER_LOWER` | `false` | Emit higher/lower hints. |
+| `ULTRASAFE_FEEDBACK_BULLS_COWS` | `false` | Emit bulls/cows hints. |
+| `ULTRASAFE_BAYES_ENABLE` | `false` | Enable the Bayesian assistant endpoint. |
+| `ULTRASAFE_BAYES_TOKEN` | (unset) | Required bearer token when the Bayes endpoint is enabled. |
+| `ULTRASAFE_BAYES_RATE_LIMIT` | `30` | Requests allowed per rate window for Bayes updates. |
+| `ULTRASAFE_BAYES_RATE_WINDOW` | `60` | Bayes rate limiting window in seconds. |
+| `ULTRASAFE_METRICS_GAME` | `false` | Enable the `/metrics/game` Prometheus endpoint. |
+| `ULTRASAFE_DB_PATH` | (unset) | Path to a SQLite database (requires `persistence_sqlite` feature). |
+
+Values are read once during startup. Update the environment file and restart the process when changes are needed.

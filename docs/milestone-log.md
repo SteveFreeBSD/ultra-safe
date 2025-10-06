@@ -36,11 +36,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Tackle outstanding Clippy warnings as part of future hygiene task; proceed to Milestone 2 (config hardening)
 - **Open issues / decisions**: Consider automating vendoring for offline environments to avoid future Clippy fetch delays
 
-### Milestone 2 – Config Hardening _(Not started)_
+### Milestone 2 – Config Hardening _(In progress)_
 - **Summary**: externalize runtime configuration with documented environment profiles
-- **Work since last update**: _none yet_
-- **Tests**: _n/a_
-- **Next step**: design config layout and capture requirements in milestone log before coding
-- **Open issues / decisions**: _n/a_
+- **Work since last update**:
+  - Wired in `dotenvy` loader with `ULTRASAFE_ENV_FILE` / `ULTRASAFE_ENV` precedence and runtime logging
+  - Normalised checked-in profiles to `config/dev.env`, `config/test.env`, and `config/prod.env`
+  - Expanded `docs/configuration.md` to cover loader behaviour, bundled profiles, and every env toggle
+  - Re-ran the full formatter/linter/test sweep via `scripts/check.sh`
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Document secret-handling guidance (e.g., where to store production tokens) and add validation around `ULTRASAFE_ALLOWED_ORIGINS`
+- **Open issues / decisions**: Consider whether to vendor env files or supply checks to ensure required variables are set in non-test modes
 
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

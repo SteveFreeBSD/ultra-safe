@@ -14,13 +14,14 @@ This repository now has a lightweight documentation cadence so work can pause at
 
 ### Files & Folders
 
-| Path | Purpose |
-|------|---------|
-| `docs/milestone-log.md` | Single source of truth for milestone status, testing evidence, and next steps. |
-| `docs/work-notes/` | Optional branch-specific scratch pads (one file per feature branch). |
-| `docs/templates/` | Reusable Markdown templates (work note, session checklist, etc.). |
-| `docs/tooling/offline.md` | Notes for running cargo tools in restricted or offline environments. |
-| `.github/pull_request_template.md` | Required PR summary, testing evidence, and rollback notes. |
+| Path                               | Purpose                                                                        |
+| ---------------------------------- | ------------------------------------------------------------------------------ |
+| `docs/milestone-log.md`            | Single source of truth for milestone status, testing evidence, and next steps. |
+| `docs/work-notes/`                 | Optional branch-specific scratch pads (one file per feature branch).           |
+| `docs/templates/`                  | Reusable Markdown templates (work note, session checklist, etc.).              |
+| `docs/tooling/offline.md`          | Notes for running `cargo` tools in restricted or offline environments.         |
+| `docs/configuration.md`            | Environment variable reference and profile examples.                           |
+| `.github/pull_request_template.md` | Required PR summary, testing evidence, and rollback notes.                     |
 
 ### Daily Checklist (quick reference)
 

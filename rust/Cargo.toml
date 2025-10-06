@@ -32,6 +32,7 @@ thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 http = "1.0"
+dotenvy = "0.15"
 
 # Optional HTTP/3 / TLS pieces (only compiled with feature = "h3")
 quinn = { version = "0.11", optional = true }
