@@ -3,6 +3,7 @@
 
 mod h3;
 mod http;
+mod security;
 mod state;
 #[cfg(feature = "persistence_sqlite")]
 mod storage;
@@ -11,6 +12,7 @@ mod ws;
 use anyhow::{bail, Context, Result};
 use axum_server::{tls_rustls::RustlsConfig, Handle};
 use hyper::Uri;
+use security::parse_ip_list;
 use state::{App, Config};
 use std::{env, net::SocketAddr, path::Path, time::Duration};
 use tokio::{net::TcpListener, signal};
@@ -237,6 +239,15 @@ fn build_config(test_mode: bool) -> Result<Config> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let ip_allow = match env::var("ULTRASAFE_IP_ALLOW") {
+        Ok(raw) if !raw.trim().is_empty() => parse_ip_list(&raw)?,
+        _ => Vec::new(),
+    };
+    let ip_block = match env::var("ULTRASAFE_IP_BLOCK") {
+        Ok(raw) if !raw.trim().is_empty() => parse_ip_list(&raw)?,
+        _ => Vec::new(),
+    };
+
     let mut cfg = Config {
         host: env::var("ULTRASAFE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
         port: parse_env("ULTRASAFE_PORT", 8088)?,
@@ -276,6 +287,15 @@ fn build_config(test_mode: bool) -> Result<Config> {
         sqlite_path: env::var("ULTRASAFE_DB_PATH").ok(),
         feature_extended_stats: parse_bool("ULTRASAFE_FEATURE_EXTENDED_STATS"),
         feature_leaderboard_api: parse_bool("ULTRASAFE_FEATURE_LEADERBOARD"),
+        ip_allow,
+        ip_block,
+        hmac_enable: parse_bool("ULTRASAFE_HMAC_ENABLE"),
+        hmac_key: env::var("ULTRASAFE_HMAC_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.into_bytes()),
+        feature_graphql_enable: parse_bool("ULTRASAFE_GRAPHQL_ENABLE"),
     };
 
     if test_mode {
@@ -291,6 +311,8 @@ fn build_config(test_mode: bool) -> Result<Config> {
         cfg.sqlite_enable = false;
         cfg.feature_extended_stats = false;
         cfg.feature_leaderboard_api = false;
+        cfg.feature_graphql_enable = true;
+        cfg.hmac_enable = false;
     }
 
     validate_config(cfg)
@@ -340,6 +362,9 @@ fn validate_config(mut cfg: Config) -> Result<Config> {
                 bail!("ULTRASAFE_TLS_KEY_PATH must be set when TLS is enabled");
             }
         }
+    }
+    if cfg.hmac_enable && cfg.hmac_key.as_ref().map(|k| k.is_empty()).unwrap_or(true) {
+        bail!("ULTRASAFE_HMAC_KEY must be set when HMAC validation is enabled");
     }
     if cfg.pin_min == 0 || cfg.pin_max == 0 {
         bail!("pin length must be >= 1");

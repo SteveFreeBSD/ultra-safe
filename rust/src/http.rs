@@ -1,9 +1,9 @@
 //! Axum HTTP server: routes, SSE, GraphQL, CORS
-use std::{net::SocketAddr, time::Duration};
+use std::{net::IpAddr, net::SocketAddr, time::Duration};
 
 use axum::{
-    extract::DefaultBodyLimit,
-    extract::{ConnectInfo, State},
+    body::Body,
+    extract::{Bytes, DefaultBodyLimit, ConnectInfo, State},
     http::{header, header::HeaderName, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::Next,
     response::{
@@ -14,10 +14,13 @@ use axum::{
     Json, Router,
 };
 use futures::{Stream, StreamExt};
+use hex::decode;
+use hmac::{Hmac, Mac};
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
+use sha2::Sha256;
 use tracing::{error, warn};
 
 use crate::state::{now_ts, App, BayesSnapshot, LeaderRec, SseFrame};
@@ -42,6 +45,8 @@ static GUESS_PAYLOAD_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
     }
 });
 
+type HmacSha256 = Hmac<Sha256>;
+
 pub fn app_router(app: App) -> Router {
     let ws_path = app.cfg.ws_path.clone();
     let admin_routes = Router::new()
@@ -49,6 +54,7 @@ pub fn app_router(app: App) -> Router {
         .route("/reset", get(reset))
         .route("/metrics", get(metrics))
         .route("/round/rotate", post(rotate_round))
+        .route("/admin/ip-reload", post(ip_reload))
         .route_layer(axum::middleware::from_fn_with_state(
             app.clone(),
             admin_token_mw,
@@ -60,12 +66,18 @@ pub fn app_router(app: App) -> Router {
         .route("/sse", get(sse))
         .route("/event", post(post_event))
         .route("/attack", post(post_event))
-        .route("/graphql", post(graphql))
         .route("/bayes-update", post(bayes_update))
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), ip_filter_mw))
         .layer(DefaultBodyLimit::max(1024));
+
+    if app.cfg.feature_graphql_enable {
+        router = router.route("/graphql", post(graphql));
+    } else {
+        router = router.route("/graphql", post(graphql_disabled));
+    }
 
     if app.cfg.feature_leaderboard_api {
         router = router.route("/leaderboard", get(leaderboard));
@@ -95,6 +107,26 @@ async fn cors_mw(
 
     apply_common_headers(res.headers_mut());
     Ok(res)
+}
+
+async fn ip_filter_mw(
+    State(app): State<App>,
+    mut req: Request<Body>,
+    next: Next,
+) -> Result<Response, Response> {
+    if let Some(ip) = extract_client_ip(&req) {
+        if !app.check_ip_allowed(ip).await {
+            let mut res = (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "forbidden"})),
+            )
+                .into_response();
+            apply_common_headers(res.headers_mut());
+            return Err(res);
+        }
+    }
+
+    Ok(next.run(req).await)
 }
 
 async fn admin_token_mw(
@@ -184,6 +216,40 @@ async fn options_preflight() -> Response {
     res
 }
 
+fn extract_client_ip(req: &Request<Body>) -> Option<IpAddr> {
+    if let Some(connect) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
+        return Some(connect.0.ip());
+    }
+    if let Some(header) = req.headers().get("x-forwarded-for") {
+        if let Ok(value) = header.to_str() {
+            if let Some(first) = value.split(',').next() {
+                if let Ok(ip) = first.trim().parse::<IpAddr>() {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn verify_hmac(headers: &HeaderMap, key: &[u8], body: &[u8]) -> Result<(), ()> {
+    let signature_header = headers
+        .get("x-signature")
+        .or_else(|| headers.get("X-Signature"))
+        .and_then(|value| value.to_str().ok())
+        .ok_or(())?;
+
+    let signature_hex = signature_header
+        .strip_prefix("sha256=")
+        .ok_or(())?
+        .trim();
+
+    let signature = decode(signature_hex).map_err(|_| ())?;
+    let mut mac = HmacSha256::new_from_slice(key).map_err(|_| ())?;
+    mac.update(body);
+    mac.verify_slice(&signature).map_err(|_| ())
+}
+
 async fn health() -> impl IntoResponse {
     Json(json!({"ok": true}))
 }
@@ -237,6 +303,25 @@ async fn rotate_round(State(app): State<App>) -> impl IntoResponse {
     Json(json!({"ok": true, "round": st.round, "pin_len": st.secret_pin.len()}))
 }
 
+async fn ip_reload(State(app): State<App>) -> impl IntoResponse {
+    match app.reload_ip_policy().await {
+        Ok((allow, block)) => Json(json!({
+            "ok": true,
+            "allow_entries": allow,
+            "block_entries": block
+        }))
+        .into_response(),
+        Err(err) => {
+            error!(?err, "failed to reload ip policy");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "ip_reload_failed"})),
+            )
+                .into_response()
+        }
+    }
+}
+
 async fn reset(
     State(app): State<App>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -272,8 +357,42 @@ async fn post_event(
     State(app): State<App>,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    Json(body): Json<AttemptIn>,
+    payload: Bytes,
 ) -> impl IntoResponse {
+    if app.cfg.hmac_enable {
+        match app.cfg.hmac_key.as_deref() {
+            Some(key) => {
+                if verify_hmac(&headers, key, &payload).is_err() {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error": "unauthorized"})),
+                    )
+                        .into_response();
+                }
+            }
+            None => {
+                error!("HMAC enabled without key");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "server_error"})),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    let body: AttemptIn = match serde_json::from_slice(&payload) {
+        Ok(val) => val,
+        Err(err) => {
+            warn!(?err, "invalid event payload json");
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "bad_request"})),
+            )
+                .into_response();
+        }
+    };
+
     if let Some(re) = &*GUESS_PAYLOAD_REGEX {
         if !re.is_match(&body.msg) {
             warn!(guess = %body.msg, "invalid guess payload");
@@ -335,6 +454,13 @@ async fn graphql(
         .await;
     let resp = json!({"data": {"crack": {"ok": outcome.ok, "round": outcome.round, "cracked": outcome.cracked, "locked": outcome.locked}}});
     (StatusCode::OK, Json(resp))
+}
+
+async fn graphql_disabled() -> impl IntoResponse {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": "graphql_disabled"})),
+    )
 }
 
 async fn bayes_update(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
@@ -503,4 +629,152 @@ async fn sse(
             .interval(Duration::from_secs(15))
             .text(": keepalive"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::Request, Router};
+    use serde_json::Value;
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn graphql_respects_feature_toggle() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.feature_graphql_enable = false;
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app);
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/graphql")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .header("Content-Type", "application/json")
+            .body(Body::from("{\"query\":\"\"}"))
+            .unwrap();
+
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn hmac_enforced_when_enabled() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.hmac_enable = true;
+        cfg.hmac_key = Some(b"secret".to_vec());
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app.clone());
+
+        let body = b"{\"msg\":\"123456\"}";
+        let mut mac = HmacSha256::new_from_slice(b"secret").unwrap();
+        mac.update(body);
+        let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+
+        let valid_req = Request::builder()
+            .method("POST")
+            .uri("/event")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .header("Content-Type", "application/json")
+            .header("X-Signature", sig)
+            .body(Body::from(body.as_slice()))
+            .unwrap();
+        let ok = router.clone().oneshot(valid_req).await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+
+        let invalid_req = Request::builder()
+            .method("POST")
+            .uri("/event")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .header("Content-Type", "application/json")
+            .header("X-Signature", "sha256=deadbeef")
+            .body(Body::from(body.as_slice()))
+            .unwrap();
+        let invalid = router.clone().oneshot(invalid_req).await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::UNAUTHORIZED);
+
+        let missing_req = Request::builder()
+            .method("POST")
+            .uri("/event")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.as_slice()))
+            .unwrap();
+        let missing = router.oneshot(missing_req).await.unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn ip_policy_allows_and_blocks() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.ip_allow = crate::security::parse_ip_list("10.0.0.0/24").unwrap();
+        cfg.ip_block = crate::security::parse_ip_list("10.0.0.100").unwrap();
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app.clone());
+
+        let allowed = Request::builder()
+            .uri("/health")
+            .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 42], 8088))))
+            .body(Body::empty())
+            .unwrap();
+        let allowed_res = router.clone().oneshot(allowed).await.unwrap();
+        assert_eq!(allowed_res.status(), StatusCode::OK);
+
+        let blocked = Request::builder()
+            .uri("/health")
+            .extension(ConnectInfo(SocketAddr::from(([192, 168, 1, 1], 8088))))
+            .body(Body::empty())
+            .unwrap();
+        let blocked_res = router.clone().oneshot(blocked).await.unwrap();
+        assert_eq!(blocked_res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn ip_reload_updates_policy() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app.clone());
+
+        std::env::set_var("ULTRASAFE_IP_ALLOW", "172.16.0.0/16");
+        std::env::set_var("ULTRASAFE_IP_BLOCK", "");
+
+        let reload = Request::builder()
+            .method("POST")
+            .uri("/admin/ip-reload")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .header("Authorization", "Bearer admin")
+            .body(Body::empty())
+            .unwrap();
+        let reload_res = router.clone().oneshot(reload).await.unwrap();
+        assert_eq!(reload_res.status(), StatusCode::OK);
+
+        let body = hyper::body::to_bytes(reload_res.into_body()).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["allow_entries"].as_u64(), Some(1));
+
+        let allowed = Request::builder()
+            .uri("/health")
+            .extension(ConnectInfo(SocketAddr::from(([172, 16, 0, 42], 8088))))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.clone().oneshot(allowed).await.unwrap().status(), StatusCode::OK);
+
+        let blocked = Request::builder()
+            .uri("/health")
+            .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 8088))))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.oneshot(blocked).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+        std::env::remove_var("ULTRASAFE_IP_ALLOW");
+        std::env::remove_var("ULTRASAFE_IP_BLOCK");
+    }
 }

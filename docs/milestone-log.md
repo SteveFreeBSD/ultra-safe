@@ -144,4 +144,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Collect real-world feedback and decide which features graduate from experimental to default
 - **Open issues / decisions**: Monitor payload size impact of extended stats before enabling by default
 
+### Milestone 11 – Security Hardening II _(Done)_
+- **Summary**: tighten network access and request integrity controls
+- **Work since last update**:
+  - Added IP allow/block lists with hot reload endpoint and middleware enforcement
+  - Introduced optional HMAC validation for `/event` payloads via `ULTRASAFE_HMAC_ENABLE`
+  - Gated the legacy `/graphql` endpoint behind a feature flag
+  - Documented new toggles and updated example env files
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Prepare Milestone 12 (performance profiling & tuning)
+- **Open issues / decisions**: Decide whether to integrate IP/HMAC settings into automated deployment tooling
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

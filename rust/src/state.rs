@@ -5,11 +5,14 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    net::IpAddr,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use anyhow::Result;
 use dashmap::DashMap;
+use ipnet::IpNet;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -22,6 +25,7 @@ use tracing::{error, info};
 
 #[cfg(feature = "persistence_sqlite")]
 use crate::storage::{AttemptRecord, SqliteStore};
+use crate::security::{load_ip_policy_from_env, IpPolicy};
 
 #[derive(Clone)]
 pub struct Config {
@@ -64,6 +68,11 @@ pub struct Config {
     pub sqlite_path: Option<String>,
     pub feature_extended_stats: bool,
     pub feature_leaderboard_api: bool,
+    pub ip_allow: Vec<IpNet>,
+    pub ip_block: Vec<IpNet>,
+    pub hmac_enable: bool,
+    pub hmac_key: Option<Vec<u8>>,
+    pub feature_graphql_enable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -459,6 +468,7 @@ pub struct App {
     metrics: Option<Arc<GameMetrics>>,
     #[cfg(feature = "persistence_sqlite")]
     pub store: Option<SqliteStore>,
+    pub ip_policy: Arc<RwLock<IpPolicy>>,
 }
 
 #[derive(Clone, Debug)]
@@ -502,6 +512,8 @@ impl App {
             None
         };
 
+        let ip_policy = IpPolicy::new(cfg.ip_allow.clone(), cfg.ip_block.clone());
+
         let metrics = if cfg.enable_metrics_game {
             match GameMetrics::new() {
                 Ok(m) => Some(Arc::new(m)),
@@ -521,6 +533,7 @@ impl App {
             metrics,
             #[cfg(feature = "persistence_sqlite")]
             store,
+            ip_policy: Arc::new(RwLock::new(ip_policy)),
         }
     }
 
@@ -661,6 +674,20 @@ impl App {
                 json,
             });
         }
+    }
+
+    pub async fn reload_ip_policy(&self) -> Result<(usize, usize)> {
+        let policy = load_ip_policy_from_env()?;
+        let allow = policy.allow_len();
+        let block = policy.block_len();
+        let mut guard = self.ip_policy.write().await;
+        *guard = policy;
+        Ok((allow, block))
+    }
+
+    pub async fn check_ip_allowed(&self, ip: IpAddr) -> bool {
+        let guard = self.ip_policy.read().await;
+        guard.check(ip)
     }
 
     pub async fn bayes_snapshot(&self) -> Option<BayesSnapshot> {
@@ -1018,6 +1045,49 @@ impl App {
     }
 }
 
+#[cfg(test)]
+pub fn baseline_config() -> Config {
+    Config {
+        host: "127.0.0.1".to_string(),
+        port: 18088,
+        ws_path: "/ws".to_string(),
+        allowed_origins: vec!["*".to_string()],
+        pin_env: Some("123456".to_string()),
+        pin_min: 6,
+        pin_max: 6,
+        lock_window: 60,
+        lock_threshold: 10_000,
+        lock_duration: 30,
+        traps_raw: "".to_string(),
+        round_cooldown: 1,
+        enable_h3: false,
+        h3_host: "127.0.0.1".to_string(),
+        h3_port: 8443,
+        tls_enable: false,
+        tls_cert_path: None,
+        tls_key_path: None,
+        tls_self_signed: false,
+        tls_self_signed_hosts: Vec::new(),
+        admin_token: None,
+        feedback_higher_lower: false,
+        feedback_bulls_cows: false,
+        enable_bayes_endpoint: false,
+        bayes_token: None,
+        bayes_rate_limit: 30,
+        bayes_rate_window: 60,
+        enable_metrics_game: false,
+        sqlite_enable: false,
+        sqlite_path: None,
+        feature_extended_stats: false,
+        feature_leaderboard_api: false,
+        ip_allow: Vec::new(),
+        ip_block: Vec::new(),
+        hmac_enable: false,
+        hmac_key: None,
+        feature_graphql_enable: true,
+    }
+}
+
 fn record_event(st: &mut GameState, evt: &Event) {
     st.attempts_total += 1;
     if evt.ok {
@@ -1170,6 +1240,11 @@ mod tests {
             sqlite_path: None,
             feature_extended_stats: false,
             feature_leaderboard_api: false,
+            ip_allow: Vec::new(),
+            ip_block: Vec::new(),
+            hmac_enable: false,
+            hmac_key: None,
+            feature_graphql_enable: true,
         }
     }
 

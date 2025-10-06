@@ -36,6 +36,10 @@ dotenvy = "0.15"
 axum-server = { version = "0.6", features = ["tls-rustls"] }
 rcgen = "0.12"
 rustls = "0.23"
+ipnet = "2.9"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
 
 # Optional HTTP/3 / TLS pieces (only compiled with feature = "h3")
 quinn = { version = "0.11", optional = true }

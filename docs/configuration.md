@@ -77,7 +77,14 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 
 - `ULTRASAFE_FEATURE_EXTENDED_STATS=1` adds trap analytics (hit counts and lock events) to `/stats`.
 - `ULTRASAFE_FEATURE_LEADERBOARD=1` exposes `GET /leaderboard` for an at-a-glance win table.
+- `ULTRASAFE_FEATURE_GRAPHQL=1` (set via `ULTRASAFE_GRAPHQL_ENABLE`) enables the legacy `/graphql` endpoint; disabled by default for security.
 
+## Network Controls & Integrity
+
+- `ULTRASAFE_IP_ALLOW` / `ULTRASAFE_IP_BLOCK` accept comma-separated IPs or CIDR ranges; allowlist entries take precedence over block rules.
+- Call `POST /admin/ip-reload` (admin token required) to reload allow/block lists after updating environment variables.
+- `ULTRASAFE_HMAC_ENABLE=1` enforces `X-Signature: sha256=<hex>` HMAC headers on `/event` payloads. Set `ULTRASAFE_HMAC_KEY` to the shared secret used by clients.
+- All security toggles default to disabled; enable them per environment and document workflows in runbooks.
 ## TLS & Admin Access
 
 - Toggle TLS by setting `ULTRASAFE_TLS_ENABLE=1`. Supply `ULTRASAFE_TLS_CERT_PATH` and `ULTRASAFE_TLS_KEY_PATH` for filesystem certificates, or set `ULTRASAFE_TLS_SELF_SIGNED=1` to generate an ephemeral dev certificate.
@@ -113,6 +120,11 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_LOG_FORMAT` | `text` | Log output format: `text` (default) or `json`. |
 | `ULTRASAFE_FEATURE_EXTENDED_STATS` | `false` | Include trap hit and lock event analytics in `/stats`. |
 | `ULTRASAFE_FEATURE_LEADERBOARD` | `false` | Enable the `/leaderboard` API endpoint. |
+| `ULTRASAFE_IP_ALLOW` | *(empty)* | Comma-separated IPs/CIDR ranges allowed to access the server. |
+| `ULTRASAFE_IP_BLOCK` | *(empty)* | Comma-separated IPs/CIDR ranges denied when not explicitly allowed. |
+| `ULTRASAFE_HMAC_ENABLE` | `false` | Require HMAC signatures on `/event` payloads. |
+| `ULTRASAFE_HMAC_KEY` | (unset) | Shared secret for HMAC validation. |
+| `ULTRASAFE_GRAPHQL_ENABLE` | `false` | Serve the legacy `/graphql` endpoint (disabled by default). |
 | `ULTRASAFE_TLS_ENABLE` | `false` | Enable HTTPS listener using Rustls. |
 | `ULTRASAFE_TLS_CERT_PATH` | (unset) | Path to PEM-encoded certificate for TLS mode. |
 | `ULTRASAFE_TLS_KEY_PATH` | (unset) | Path to PEM-encoded private key for TLS mode. |
