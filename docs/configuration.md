@@ -50,6 +50,19 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 - Store high-sensitivity values such as `ULTRASAFE_BAYES_TOKEN` and database paths in the external file and ensure file permissions limit access to the service account.
 - For container deployments, inject the same variables via secrets management (Docker secrets, Kubernetes `Secret`, etc.) and set `ULTRASAFE_ENV_FILE` only when a file-based workflow is required.
 
+## Persistence (SQLite)
+
+- Build the server with `--features persistence_sqlite` to include the SQLite backend.
+- Enable durable logging by setting `ULTRASAFE_DB_ENABLE=1` and pointing `ULTRASAFE_DB_PATH` at a writable location (e.g., `/var/lib/ultrasafe/attempts.db`).
+- The server auto-generates and evolves the schema on startup, but you can pre-create the database with:
+
+  ```bash
+  mkdir -p /var/lib/ultrasafe
+  sqlite3 /var/lib/ultrasafe/attempts.db < docs/tooling/sqlite-schema.sql
+  ```
+
+- Administrative endpoints (`/stats`, `/metrics`, `/reset`, `/round/rotate`) require a bearer token once `ULTRASAFE_ADMIN_TOKEN` is set.
+
 ## TLS & Admin Access
 
 - Toggle TLS by setting `ULTRASAFE_TLS_ENABLE=1`. Supply `ULTRASAFE_TLS_CERT_PATH` and `ULTRASAFE_TLS_KEY_PATH` for filesystem certificates, or set `ULTRASAFE_TLS_SELF_SIGNED=1` to generate an ephemeral dev certificate.
@@ -80,12 +93,14 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_LOCK_DURATION` | `10` | Lockout duration in seconds once the threshold is hit. |
 | `ULTRASAFE_TRAPS` | `0000,1234,1111` | Comma-separated list of trap PINs that trigger lockdown feedback. |
 | `ULTRASAFE_ROUND_COOLDOWN` | `5` | Cooldown (seconds) after a win before the next round can start. |
+| `ULTRASAFE_DB_ENABLE` | `false` | Enable SQLite persistence (requires build with `--features persistence_sqlite`). |
+| `ULTRASAFE_DB_PATH` | (unset) | Path to the SQLite database file used when persistence is enabled. |
 | `ULTRASAFE_TLS_ENABLE` | `false` | Enable HTTPS listener using Rustls. |
 | `ULTRASAFE_TLS_CERT_PATH` | (unset) | Path to PEM-encoded certificate for TLS mode. |
 | `ULTRASAFE_TLS_KEY_PATH` | (unset) | Path to PEM-encoded private key for TLS mode. |
 | `ULTRASAFE_TLS_SELF_SIGNED` | `false` | Generate an in-memory self-signed certificate for local development. |
 | `ULTRASAFE_TLS_SELF_SIGNED_HOSTS` | *(empty)* | Optional comma-separated hostnames/IPs for the self-signed certificate SAN list. |
-| `ULTRASAFE_ADMIN_TOKEN` | (unset) | Bearer token required to access `/stats`, `/metrics`, and `/reset` when set. |
+| `ULTRASAFE_ADMIN_TOKEN` | (unset) | Bearer token required to access `/stats`, `/metrics`, `/reset`, and `/round/rotate` when set. |
 | `ULTRASAFE_ENABLE_H3` | `false` | Enable experimental HTTP/3 endpoint (requires `--features h3`). |
 | `ULTRASAFE_H3_HOST` | `127.0.0.1` | Bind host for the HTTP/3 listener. |
 | `ULTRASAFE_H3_PORT` | `8443` | Port for HTTP/3. |
@@ -96,6 +111,5 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_BAYES_RATE_LIMIT` | `30` | Requests allowed per rate window for Bayes updates. |
 | `ULTRASAFE_BAYES_RATE_WINDOW` | `60` | Bayes rate limiting window in seconds. |
 | `ULTRASAFE_METRICS_GAME` | `false` | Enable the `/metrics/game` Prometheus endpoint. |
-| `ULTRASAFE_DB_PATH` | (unset) | Path to a SQLite database (requires `persistence_sqlite` feature). |
 
 Values are read once during startup. Update the environment file and restart the process when changes are needed.

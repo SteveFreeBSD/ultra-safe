@@ -20,6 +20,7 @@ This repository now has a lightweight documentation cadence so work can pause at
 | `docs/work-notes/`                 | Optional branch-specific scratch pads (one file per feature branch).           |
 | `docs/templates/`                  | Reusable Markdown templates (work note, session checklist, etc.).              |
 | `docs/tooling/offline.md`          | Notes for running `cargo` tools in restricted or offline environments.         |
+| `docs/tooling/sqlite-schema.sql`   | Baseline schema for the optional SQLite persistence backend.                   |
 | `docs/configuration.md`            | Environment variable reference and profile examples.                           |
 | `.github/pull_request_template.md` | Required PR summary, testing evidence, and rollback notes.                     |
 

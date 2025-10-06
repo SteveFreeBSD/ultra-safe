@@ -59,6 +59,8 @@ pub struct Config {
     pub bayes_rate_limit: usize,
     pub bayes_rate_window: i64,
     pub enable_metrics_game: bool,
+    #[cfg_attr(not(feature = "persistence_sqlite"), allow(dead_code))]
+    pub sqlite_enable: bool,
     pub sqlite_path: Option<String>,
 }
 
@@ -482,7 +484,7 @@ impl App {
     pub fn new(cfg: Config) -> Self {
         let (tx, _rx) = broadcast::channel(1024);
         #[cfg(feature = "persistence_sqlite")]
-        let store =
+        let store = if cfg.sqlite_enable {
             cfg.sqlite_path
                 .as_ref()
                 .and_then(|path| match SqliteStore::new(path.as_str()) {
@@ -491,7 +493,10 @@ impl App {
                         error!(path = %path, ?err, "failed to open sqlite store");
                         None
                     }
-                });
+                })
+        } else {
+            None
+        };
 
         let metrics = if cfg.enable_metrics_game {
             match GameMetrics::new() {
@@ -1128,6 +1133,7 @@ mod tests {
             bayes_rate_limit: 30,
             bayes_rate_window: 60,
             enable_metrics_game: metrics,
+            sqlite_enable: false,
             sqlite_path: None,
         }
     }
@@ -1336,5 +1342,39 @@ mod tests {
             )
             .await;
         assert!(resp.locked);
+    }
+
+    #[cfg(feature = "persistence_sqlite")]
+    #[tokio::test]
+    async fn persistence_writes_attempts() {
+        use rusqlite::Connection;
+        use tempfile::tempdir;
+
+        let dir = tempdir().expect("temp dir");
+        let db_path = dir.path().join("attempts.db");
+
+        let mut cfg = test_config("123456", false, false);
+        cfg.sqlite_enable = true;
+        cfg.sqlite_path = Some(db_path.to_string_lossy().into_owned());
+
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let _ = app
+            .process_attempt(
+                "7.7.7.7".to_string(),
+                "000000".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+
+        let conn = Connection::open(db_path).expect("open sqlite");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM guesses", [], |row| row.get(0))
+            .expect("count rows");
+        assert_eq!(count, 1);
     }
 }

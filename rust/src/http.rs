@@ -48,6 +48,7 @@ pub fn app_router(app: App) -> Router {
         .route("/stats", get(stats))
         .route("/reset", get(reset))
         .route("/metrics", get(metrics))
+        .route("/round/rotate", post(rotate_round))
         .route_layer(axum::middleware::from_fn_with_state(
             app.clone(),
             admin_token_mw,
@@ -184,6 +185,12 @@ async fn health() -> impl IntoResponse {
 
 async fn stats(State(app): State<App>) -> impl IntoResponse {
     Json(app.stats_json().await)
+}
+
+async fn rotate_round(State(app): State<App>) -> impl IntoResponse {
+    app.start_round().await;
+    let st = app.state.read().await;
+    Json(json!({"ok": true, "round": st.round, "pin_len": st.secret_pin.len()}))
 }
 
 async fn reset(

@@ -61,4 +61,17 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Schedule manual TLS/token smoke test in staging, then scope Milestone 4 (persistence & round management)
 - **Open issues / decisions**: Decide how production deployments will provision certificates (files vs. automated issuance) before launch
 
+### Milestone 4 – Persistence & Round Management _(Done)_
+- **Summary**: add optional SQLite persistence and admin-controlled round rotation
+- **Work since last update**:
+  - Gated SQLite logging behind `ULTRASAFE_DB_ENABLE` and enforced path validation
+  - Added `/round/rotate` admin endpoint plus configuration docs and schema snippet for migrations
+  - Extended state tests with feature-gated persistence coverage using a temp database
+  - Ran `./scripts/check.sh` and a dedicated `cargo test --features persistence_sqlite`
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+  - `cargo test --features persistence_sqlite` → ✅
+- **Next step**: Plan Milestone 5 scope (observability) and create its working branch
+- **Open issues / decisions**: Consider adding a scheduled rotation timer if operators need automatic cycling in production
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

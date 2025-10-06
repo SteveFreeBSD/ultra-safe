@@ -254,6 +254,7 @@ fn build_config(test_mode: bool) -> Result<Config> {
         bayes_rate_limit: parse_env("ULTRASAFE_BAYES_RATE_LIMIT", 30)?,
         bayes_rate_window: parse_env("ULTRASAFE_BAYES_RATE_WINDOW", 60)?,
         enable_metrics_game: parse_bool("ULTRASAFE_METRICS_GAME"),
+        sqlite_enable: parse_bool("ULTRASAFE_DB_ENABLE"),
         sqlite_path: env::var("ULTRASAFE_DB_PATH").ok(),
     };
 
@@ -267,6 +268,7 @@ fn build_config(test_mode: bool) -> Result<Config> {
         cfg.feedback_bulls_cows = true;
         cfg.enable_metrics_game = true;
         cfg.tls_enable = false;
+        cfg.sqlite_enable = false;
     }
 
     validate_config(cfg)
@@ -293,8 +295,16 @@ fn parse_bool(key: &str) -> bool {
     )
 }
 
-fn validate_config(cfg: Config) -> Result<Config> {
+fn validate_config(mut cfg: Config) -> Result<Config> {
     validate_allowed_origins(&cfg.allowed_origins)?;
+    if cfg.sqlite_enable {
+        if !cfg!(feature = "persistence_sqlite") {
+            warn!("ULTRASAFE_DB_ENABLE ignored (binary built without persistence_sqlite feature)");
+            cfg.sqlite_enable = false;
+        } else if cfg.sqlite_path.as_deref().unwrap_or("").is_empty() {
+            bail!("ULTRASAFE_DB_PATH must be set when ULTRASAFE_DB_ENABLE=1");
+        }
+    }
     if cfg.tls_enable {
         if cfg.tls_self_signed {
             if cfg.tls_cert_path.is_some() || cfg.tls_key_path.is_some() {
