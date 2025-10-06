@@ -151,10 +151,28 @@ async fn shutdown_signal() {
 fn init_tracing(level: &str) {
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(level));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(env_filter)
-        .with_target(false)
-        .try_init();
+
+    let log_format = env::var("ULTRASAFE_LOG_FORMAT")
+        .unwrap_or_else(|_| String::from("text"))
+        .to_ascii_lowercase();
+
+    match log_format.as_str() {
+        "json" => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(env_filter.clone())
+                .with_target(false)
+                .json()
+                .with_span_list(false)
+                .with_current_span(false)
+                .try_init();
+        }
+        _ => {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .with_target(false)
+                .try_init();
+        }
+    }
 }
 
 fn load_env() -> Result<Option<String>> {

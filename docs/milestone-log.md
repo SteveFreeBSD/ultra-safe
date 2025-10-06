@@ -74,4 +74,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Plan Milestone 5 scope (observability) and create its working branch
 - **Open issues / decisions**: Consider adding a scheduled rotation timer if operators need automatic cycling in production
 
+### Milestone 5 – Observability _(Done)_
+- **Summary**: improve logging/metrics guidance and provide synthetic monitoring helpers
+- **Work since last update**:
+  - Added `ULTRASAFE_LOG_FORMAT` toggle to emit JSON logs and documented the logging/metrics workflow
+  - Shipped Prometheus scrape example plus synthetic SSE/guess client script for dashboards and smoke tests
+  - Updated configuration docs with logging guidance and script usage tips
+  - Ran `./scripts/check.sh` to cover fmt/clippy/tests
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Begin Milestone 6 (deployment packaging) with container/build artifact tooling
+- **Open issues / decisions**: Consider adding structured spans for SSE events if downstream log aggregation requires them
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

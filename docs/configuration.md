@@ -63,6 +63,16 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 
 - Administrative endpoints (`/stats`, `/metrics`, `/reset`, `/round/rotate`) require a bearer token once `ULTRASAFE_ADMIN_TOKEN` is set.
 
+## Logging & Metrics
+
+- Choose structured output by exporting `ULTRASAFE_LOG_FORMAT=json`; omit or set to `text` for the default human-readable logs. JSON logs omit span nesting to keep ingestion lightweight.
+- `/metrics` exposes Prometheus-compatible counters and gauges. Use the sample scrape job in `docs/tooling/prometheus-scrape.yml` to bootstrap a configuration.
+- For synthetic traffic during dashboards/sizing, run `scripts/synthetic-client.py` to stream `/sse` and send random guesses:
+
+  ```bash
+  ./scripts/synthetic-client.py --origin http://127.0.0.1:8088 --rate 5
+  ```
+
 ## TLS & Admin Access
 
 - Toggle TLS by setting `ULTRASAFE_TLS_ENABLE=1`. Supply `ULTRASAFE_TLS_CERT_PATH` and `ULTRASAFE_TLS_KEY_PATH` for filesystem certificates, or set `ULTRASAFE_TLS_SELF_SIGNED=1` to generate an ephemeral dev certificate.
@@ -95,6 +105,7 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_ROUND_COOLDOWN` | `5` | Cooldown (seconds) after a win before the next round can start. |
 | `ULTRASAFE_DB_ENABLE` | `false` | Enable SQLite persistence (requires build with `--features persistence_sqlite`). |
 | `ULTRASAFE_DB_PATH` | (unset) | Path to the SQLite database file used when persistence is enabled. |
+| `ULTRASAFE_LOG_FORMAT` | `text` | Log output format: `text` (default) or `json`. |
 | `ULTRASAFE_TLS_ENABLE` | `false` | Enable HTTPS listener using Rustls. |
 | `ULTRASAFE_TLS_CERT_PATH` | (unset) | Path to PEM-encoded certificate for TLS mode. |
 | `ULTRASAFE_TLS_KEY_PATH` | (unset) | Path to PEM-encoded private key for TLS mode. |
