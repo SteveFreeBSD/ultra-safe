@@ -37,7 +37,13 @@ impl FromStr for MethodKind {
 }
 
 #[derive(Parser, Debug)]
-#[command(author, version, about = "Rust UltraSafe guesser", long_about = None)]
+#[command(
+    author,
+    version,
+    about = "Rust UltraSafe guesser",
+    long_about = None,
+    after_help = "Docs: see docs/gameplay/handbook.md for payloads and workflows."
+)]
 struct Args {
     #[arg(long, default_value_t = String::from(DEFAULT_URL), help = "Submission endpoint")]
     url: String,
@@ -301,6 +307,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     if let Some(handle) = sse_handle.take() {
         handle.abort();
+    }
+
+    if !args.test_run && !cracked {
+        return Err("failed to crack PIN before exit".into());
     }
 
     if args.test_run {

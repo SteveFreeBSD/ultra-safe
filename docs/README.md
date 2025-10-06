@@ -23,6 +23,7 @@ This repository now has a lightweight documentation cadence so work can pause at
 | `docs/tooling/sqlite-schema.sql`   | Baseline schema for the optional SQLite persistence backend.                   |
 | `docs/tooling/prometheus-scrape.yml` | Example Prometheus scrape job targeting the UltraSafe metrics endpoint.       |
 | `docs/deployment/README.md`        | Docker and systemd packaging instructions.                                    |
+| `docs/gameplay/handbook.md`        | Player handbook, payload schemas, and rate-limit guidance.                    |
 | `docs/configuration.md`            | Environment variable reference and profile examples.                           |
 | `.github/pull_request_template.md` | Required PR summary, testing evidence, and rollback notes.                     |
 

@@ -15,6 +15,7 @@ For instructions on running the Rust server and its features, see the Rust READM
 - Workflow guidelines, milestone status, and branch note templates now live under [`docs/`](docs/).
 - Before starting work, read [`docs/README.md`](docs/README.md) for the daily checklist and documentation cadence.
 - For configuration details, see `docs/configuration.md`.
+- For gameplay rules, payload schemas, and client references, see `docs/gameplay/handbook.md`.
 - Keep [`docs/milestone-log.md`](docs/milestone-log.md) current so interrupted work can resume cleanly.
 - Pull requests must use the template at [`.github/pull_request_template.md`](.github/pull_request_template.md).
 - Run `scripts/check.sh` to execute the standard `fmt` + `clippy` + `test` cycle before opening a PR.

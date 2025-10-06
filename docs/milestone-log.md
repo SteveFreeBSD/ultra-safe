@@ -98,4 +98,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Kick off Milestone 7 (gameplay rules & client reference)
 - **Open issues / decisions**: Decide if CI should push images automatically or produce signed binaries for air-gapped installs
 
+### Milestone 7 – Game-Play Rules & Client Reference _(Done)_
+- **Summary**: document gameplay mechanics and ship polished client references
+- **Work since last update**:
+  - Authored gameplay handbook covering payloads, rate limits, and reference tooling
+  - Improved guesser CLI help/exit behaviour and added example brute-force + SSE scripts
+  - Updated repository docs to link the handbook and reference assets
+  - Ran `./scripts/check.sh` to validate changes
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Initiate Milestone 8 (security/load tests) with dedicated stress tooling
+- **Open issues / decisions**: Consider exit-code conventions for partial wins in future advanced clients
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.
