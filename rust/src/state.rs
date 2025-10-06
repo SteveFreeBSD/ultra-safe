@@ -45,6 +45,13 @@ pub struct Config {
     #[cfg_attr(not(feature = "h3"), allow(dead_code))]
     pub h3_port: u16,
 
+    pub tls_enable: bool,
+    pub tls_cert_path: Option<String>,
+    pub tls_key_path: Option<String>,
+    pub tls_self_signed: bool,
+    pub tls_self_signed_hosts: Vec<String>,
+    pub admin_token: Option<String>,
+
     pub feedback_higher_lower: bool,
     pub feedback_bulls_cows: bool,
     pub enable_bayes_endpoint: bool,
@@ -1108,6 +1115,12 @@ mod tests {
             enable_h3: false,
             h3_host: "127.0.0.1".to_string(),
             h3_port: 8443,
+            tls_enable: false,
+            tls_cert_path: None,
+            tls_key_path: None,
+            tls_self_signed: false,
+            tls_self_signed_hosts: Vec::new(),
+            admin_token: None,
             feedback_higher_lower: higher_lower,
             feedback_bulls_cows: bulls_cows,
             enable_bayes_endpoint: bayes,

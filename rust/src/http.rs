@@ -5,6 +5,7 @@ use axum::{
     extract::DefaultBodyLimit,
     extract::{ConnectInfo, State},
     http::{header, header::HeaderName, HeaderMap, HeaderValue, Request, StatusCode},
+    middleware::Next,
     response::{
         sse::{Event, Sse},
         IntoResponse, Response,
@@ -43,16 +44,23 @@ static GUESS_PAYLOAD_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
 
 pub fn app_router(app: App) -> Router {
     let ws_path = app.cfg.ws_path.clone();
+    let admin_routes = Router::new()
+        .route("/stats", get(stats))
+        .route("/reset", get(reset))
+        .route("/metrics", get(metrics))
+        .route_layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            admin_token_mw,
+        ));
+
     Router::new()
         .route("/health", get(health))
-        .route("/stats", get(stats))
+        .merge(admin_routes)
         .route("/sse", get(sse))
         .route("/event", post(post_event))
         .route("/attack", post(post_event))
-        .route("/reset", get(reset))
         .route("/graphql", post(graphql))
         .route("/bayes-update", post(bayes_update))
-        .route("/metrics", get(metrics))
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
@@ -63,7 +71,7 @@ pub fn app_router(app: App) -> Router {
 async fn cors_mw(
     State(app): State<App>,
     req: Request<axum::body::Body>,
-    next: axum::middleware::Next,
+    next: Next,
 ) -> Result<Response, Response> {
     let origin = req.headers().get(header::ORIGIN).cloned();
     let mut res = next.run(req).await;
@@ -83,6 +91,51 @@ async fn cors_mw(
     Ok(res)
 }
 
+async fn admin_token_mw(
+    State(app): State<App>,
+    req: Request<axum::body::Body>,
+    next: Next,
+) -> Result<Response, Response> {
+    let expected = app
+        .cfg
+        .admin_token
+        .as_deref()
+        .filter(|token| !token.is_empty());
+
+    if let Some(expected) = expected {
+        let provided = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| {
+                if let Some(rest) = value.strip_prefix("Bearer ") {
+                    rest.trim()
+                } else if let Some(rest) = value.strip_prefix("bearer ") {
+                    rest.trim()
+                } else {
+                    value.trim()
+                }
+            });
+
+        if provided != Some(expected) {
+            warn!(path = %req.uri(), "admin token rejected");
+            let mut res = (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "unauthorized"})),
+            )
+                .into_response();
+            res.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer realm=\"UltraSafe\""),
+            );
+            apply_common_headers(res.headers_mut());
+            return Err(res);
+        }
+    }
+
+    Ok(next.run(req).await)
+}
+
 fn apply_common_headers(headers: &mut HeaderMap) {
     headers.insert(header::VARY, HeaderValue::from_static("Origin"));
     headers.insert(
@@ -91,7 +144,7 @@ fn apply_common_headers(headers: &mut HeaderMap) {
     );
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Content-Type"),
+        HeaderValue::from_static("Content-Type, Authorization"),
     );
     headers.insert(
         HeaderName::from_static("access-control-allow-private-network"),

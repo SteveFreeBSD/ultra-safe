@@ -5,7 +5,7 @@ edition = "2021"
 
 [features]
 # Enable HTTP/3 server based on quinn+h3
-h3 = ["dep:quinn", "dep:h3", "dep:h3-quinn", "dep:rcgen", "dep:rustls"]
+h3 = ["dep:quinn", "dep:h3", "dep:h3-quinn"]
 persistence_sqlite = ["dep:rusqlite"]
 
 [dependencies]
@@ -33,13 +33,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 http = "1.0"
 dotenvy = "0.15"
+axum-server = { version = "0.6", features = ["tls-rustls"] }
+rcgen = "0.12"
+rustls = "0.23"
 
 # Optional HTTP/3 / TLS pieces (only compiled with feature = "h3")
 quinn = { version = "0.11", optional = true }
 h3 = { package = "h3", version = "0.0.8", optional = true }
 h3-quinn = { version = "0.0.10", optional = true }
-rcgen = { version = "0.12", optional = true }
-rustls = { version = "0.23", optional = true }
 clap = { version = "4.5.48", features = ["derive"] }
 dashmap = "6.1.0"
 

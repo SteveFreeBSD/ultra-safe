@@ -49,4 +49,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Define scope for Milestone 3 (e.g., security posture or gameplay iteration) and draft its entry
 - **Open issues / decisions**: Consider whether to vendor env files or supply checks to ensure required variables are set in non-test modes
 
+### Milestone 3 – Security Surface _(Done)_
+- **Summary**: lock down transport and admin routes with TLS, CORS controls, and token auth
+- **Work since last update**:
+  - Added optional HTTPS listener with Rustls, supporting filesystem PEMs or in-memory self-signed certificates
+  - Introduced admin bearer-token middleware protecting `/stats`, `/metrics`, and `/reset`, and widened CORS allow headers to include `Authorization`
+  - Documented TLS/env usage and curl examples for tokenised access in `docs/configuration.md`
+  - Extended unit coverage for origin validation and reran the full check script
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Schedule manual TLS/token smoke test in staging, then scope Milestone 4 (persistence & round management)
+- **Open issues / decisions**: Decide how production deployments will provision certificates (files vs. automated issuance) before launch
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

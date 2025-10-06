@@ -9,6 +9,7 @@ mod storage;
 mod ws;
 
 use anyhow::{bail, Context, Result};
+use axum_server::{tls_rustls::RustlsConfig, Handle};
 use hyper::Uri;
 use state::{App, Config};
 use std::{env, net::SocketAddr, path::Path, time::Duration};
@@ -37,6 +38,8 @@ async fn main() -> Result<()> {
         port = cfg.port,
         ws_path = %cfg.ws_path,
         enable_h3 = cfg.enable_h3,
+        enable_tls = cfg.tls_enable,
+        tls_self_signed = cfg.tls_self_signed,
         feedback_higher_lower = cfg.feedback_higher_lower,
         feedback_bulls_cows = cfg.feedback_bulls_cows,
         enable_bayes_endpoint = cfg.enable_bayes_endpoint,
@@ -61,14 +64,7 @@ async fn main() -> Result<()> {
     let addr: SocketAddr = format!("{}:{}", cfg.host, cfg.port)
         .parse()
         .with_context(|| "invalid bind address")?;
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("failed to bind on {addr}"))?;
     let make_svc = router.into_make_service_with_connect_info::<SocketAddr>();
-    match listener.local_addr() {
-        Ok(actual) => info!(address = %actual, "UltraSafe listening"),
-        Err(err) => warn!(?err, "unable to determine bound address"),
-    }
 
     if app.cfg.enable_h3 {
         #[cfg(feature = "h3")]
@@ -99,10 +95,35 @@ async fn main() -> Result<()> {
         }
     }
 
-    axum::serve(listener, make_svc)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("server error")
+    if cfg.tls_enable {
+        let tls_config = build_tls_config(&cfg).await?;
+        info!(address = %addr, "UltraSafe listening (TLS)");
+        let handle = Handle::new();
+        let server = axum_server::bind_rustls(addr, tls_config)
+            .handle(handle.clone())
+            .serve(make_svc);
+        tokio::pin!(server);
+        tokio::select! {
+            res = &mut server => res.context("server error"),
+            _ = shutdown_signal() => {
+                handle.graceful_shutdown(Some(Duration::from_secs(5)));
+                (&mut server).await.context("server error")
+            }
+        }
+    } else {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("failed to bind on {addr}"))?;
+        match listener.local_addr() {
+            Ok(actual) => info!(address = %actual, "UltraSafe listening"),
+            Err(err) => warn!(?err, "unable to determine bound address"),
+        }
+
+        axum::serve(listener, make_svc)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+            .context("server error")
+    }
 }
 
 async fn shutdown_signal() {
@@ -178,6 +199,26 @@ fn build_config(test_mode: bool) -> Result<Config> {
         })
         .unwrap_or_else(|_| Vec::new());
 
+    let tls_self_signed_hosts = env::var("ULTRASAFE_TLS_SELF_SIGNED_HOSTS")
+        .map(|s| {
+            s.split(',')
+                .filter_map(|token| {
+                    let trimmed = token.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_else(|_| Vec::new());
+
+    let admin_token = env::var("ULTRASAFE_ADMIN_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let mut cfg = Config {
         host: env::var("ULTRASAFE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
         port: parse_env("ULTRASAFE_PORT", 8088)?,
@@ -194,6 +235,18 @@ fn build_config(test_mode: bool) -> Result<Config> {
         enable_h3: parse_bool("ULTRASAFE_ENABLE_H3"),
         h3_host: env::var("ULTRASAFE_H3_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
         h3_port: parse_env("ULTRASAFE_H3_PORT", 8443)?,
+        tls_enable: parse_bool("ULTRASAFE_TLS_ENABLE"),
+        tls_cert_path: env::var("ULTRASAFE_TLS_CERT_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        tls_key_path: env::var("ULTRASAFE_TLS_KEY_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        tls_self_signed: parse_bool("ULTRASAFE_TLS_SELF_SIGNED"),
+        tls_self_signed_hosts,
+        admin_token,
         feedback_higher_lower: parse_bool("ULTRASAFE_FEEDBACK_HIGHER_LOWER"),
         feedback_bulls_cows: parse_bool("ULTRASAFE_FEEDBACK_BULLS_COWS"),
         enable_bayes_endpoint: parse_bool("ULTRASAFE_BAYES_ENABLE"),
@@ -213,6 +266,7 @@ fn build_config(test_mode: bool) -> Result<Config> {
         cfg.feedback_higher_lower = true;
         cfg.feedback_bulls_cows = true;
         cfg.enable_metrics_game = true;
+        cfg.tls_enable = false;
     }
 
     validate_config(cfg)
@@ -241,6 +295,20 @@ fn parse_bool(key: &str) -> bool {
 
 fn validate_config(cfg: Config) -> Result<Config> {
     validate_allowed_origins(&cfg.allowed_origins)?;
+    if cfg.tls_enable {
+        if cfg.tls_self_signed {
+            if cfg.tls_cert_path.is_some() || cfg.tls_key_path.is_some() {
+                warn!("TLS self-signed mode ignores provided cert/key paths");
+            }
+        } else {
+            if cfg.tls_cert_path.as_deref().unwrap_or("").is_empty() {
+                bail!("ULTRASAFE_TLS_CERT_PATH must be set when TLS is enabled");
+            }
+            if cfg.tls_key_path.as_deref().unwrap_or("").is_empty() {
+                bail!("ULTRASAFE_TLS_KEY_PATH must be set when TLS is enabled");
+            }
+        }
+    }
     if cfg.pin_min == 0 || cfg.pin_max == 0 {
         bail!("pin length must be >= 1");
     }
@@ -298,4 +366,64 @@ fn validate_allowed_origins(origins: &[String]) -> Result<()> {
     }
 
     Ok(())
+}
+
+async fn build_tls_config(cfg: &Config) -> Result<RustlsConfig> {
+    if cfg.tls_self_signed {
+        let hosts = if cfg.tls_self_signed_hosts.is_empty() {
+            if cfg.host == "0.0.0.0" {
+                vec!["localhost".to_string()]
+            } else {
+                vec![cfg.host.clone()]
+            }
+        } else {
+            cfg.tls_self_signed_hosts.clone()
+        };
+        let cert = rcgen::generate_simple_self_signed(hosts.clone())
+            .with_context(|| format!("failed to generate self-signed certificate for {hosts:?}"))?;
+        let cert_pem = cert
+            .serialize_pem()
+            .context("failed to serialize self-signed certificate")?;
+        let key_pem = cert.serialize_private_key_pem();
+        RustlsConfig::from_pem(cert_pem.into_bytes(), key_pem.into_bytes())
+            .await
+            .context("failed to build rustls config from self-signed cert")
+    } else {
+        let cert_path = cfg
+            .tls_cert_path
+            .as_ref()
+            .context("ULTRASAFE_TLS_CERT_PATH must be set when TLS is enabled")?;
+        let key_path = cfg
+            .tls_key_path
+            .as_ref()
+            .context("ULTRASAFE_TLS_KEY_PATH must be set when TLS is enabled")?;
+        RustlsConfig::from_pem_file(cert_path, key_path)
+            .await
+            .with_context(|| {
+                format!("failed to load TLS certificate ({cert_path}) or key ({key_path})")
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_origins_accepts_valid_entries() {
+        let origins = vec!["https://game.example".to_string()];
+        assert!(validate_allowed_origins(&origins).is_ok());
+    }
+
+    #[test]
+    fn allowed_origins_rejects_path_segments() {
+        let origins = vec!["https://game.example/admin".to_string()];
+        assert!(validate_allowed_origins(&origins).is_err());
+    }
+
+    #[test]
+    fn allowed_origins_rejects_mixed_wildcard() {
+        let origins = vec!["*".to_string(), "https://example".to_string()];
+        assert!(validate_allowed_origins(&origins).is_err());
+    }
 }

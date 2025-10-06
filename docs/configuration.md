@@ -50,6 +50,18 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 - Store high-sensitivity values such as `ULTRASAFE_BAYES_TOKEN` and database paths in the external file and ensure file permissions limit access to the service account.
 - For container deployments, inject the same variables via secrets management (Docker secrets, Kubernetes `Secret`, etc.) and set `ULTRASAFE_ENV_FILE` only when a file-based workflow is required.
 
+## TLS & Admin Access
+
+- Toggle TLS by setting `ULTRASAFE_TLS_ENABLE=1`. Supply `ULTRASAFE_TLS_CERT_PATH` and `ULTRASAFE_TLS_KEY_PATH` for filesystem certificates, or set `ULTRASAFE_TLS_SELF_SIGNED=1` to generate an ephemeral dev certificate.
+- When using the self-signed flow, optionally provide comma-separated hostnames or IPs via `ULTRASAFE_TLS_SELF_SIGNED_HOSTS` (falls back to the configured bind host or `localhost`).
+- Protect administrative routes (`/stats`, `/metrics`, `/reset`) by setting `ULTRASAFE_ADMIN_TOKEN` to a shared secret. Clients must send `Authorization: Bearer <token>` to access those endpoints.
+- Example curl invocation against an HTTPS server with admin token enabled:
+
+```bash
+curl -k https://127.0.0.1:8443/stats \
+  -H "Authorization: Bearer $ULTRASAFE_ADMIN_TOKEN"
+```
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -68,6 +80,12 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 | `ULTRASAFE_LOCK_DURATION` | `10` | Lockout duration in seconds once the threshold is hit. |
 | `ULTRASAFE_TRAPS` | `0000,1234,1111` | Comma-separated list of trap PINs that trigger lockdown feedback. |
 | `ULTRASAFE_ROUND_COOLDOWN` | `5` | Cooldown (seconds) after a win before the next round can start. |
+| `ULTRASAFE_TLS_ENABLE` | `false` | Enable HTTPS listener using Rustls. |
+| `ULTRASAFE_TLS_CERT_PATH` | (unset) | Path to PEM-encoded certificate for TLS mode. |
+| `ULTRASAFE_TLS_KEY_PATH` | (unset) | Path to PEM-encoded private key for TLS mode. |
+| `ULTRASAFE_TLS_SELF_SIGNED` | `false` | Generate an in-memory self-signed certificate for local development. |
+| `ULTRASAFE_TLS_SELF_SIGNED_HOSTS` | *(empty)* | Optional comma-separated hostnames/IPs for the self-signed certificate SAN list. |
+| `ULTRASAFE_ADMIN_TOKEN` | (unset) | Bearer token required to access `/stats`, `/metrics`, and `/reset` when set. |
 | `ULTRASAFE_ENABLE_H3` | `false` | Enable experimental HTTP/3 endpoint (requires `--features h3`). |
 | `ULTRASAFE_H3_HOST` | `127.0.0.1` | Bind host for the HTTP/3 listener. |
 | `ULTRASAFE_H3_PORT` | `8443` | Port for HTTP/3. |
