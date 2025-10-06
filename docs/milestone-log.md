@@ -132,4 +132,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Move to Milestone 10 (post-launch iterations)
 - **Open issues / decisions**: Finalise long-term backup storage strategy with ops
 
+### Milestone 10 – Post-Launch Iterations _(Done)_
+- **Summary**: improve challenge, community, and scoring analytics post-launch
+- **Work since last update**:
+  - Added feature-flagged extended stats and `/leaderboard` endpoint for A/B experimentation
+  - Surfaced trap hit and lock event analytics in `/stats` when enabled
+  - Updated gameplay handbook with tooling references and new feature descriptions
+  - Ran `./scripts/check.sh` to validate the changes
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Collect real-world feedback and decide which features graduate from experimental to default
+- **Open issues / decisions**: Monitor payload size impact of extended stats before enabling by default
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

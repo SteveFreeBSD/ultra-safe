@@ -62,6 +62,8 @@ pub struct Config {
     #[cfg_attr(not(feature = "persistence_sqlite"), allow(dead_code))]
     pub sqlite_enable: bool,
     pub sqlite_path: Option<String>,
+    pub feature_extended_stats: bool,
+    pub feature_leaderboard_api: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -440,6 +442,8 @@ pub struct GameState {
     pub traps: HashSet<String>,
     pub rate_window: VecDeque<i64>,
     pub leaderboard: HashMap<String, LeaderRec>,
+    pub trap_hits: HashMap<String, u64>,
+    pub lock_events: u64,
 
     pub next_id: u64,
     pub bayes_space: Option<BayesSpace>,
@@ -601,6 +605,10 @@ impl App {
             ab.cmp(&bb)
         });
         lb.truncate(10);
+        let mut trap_hits_sorted: Vec<(String, u64)> =
+            st.trap_hits.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        trap_hits_sorted.sort_by(|a, b| b.1.cmp(&a.1));
+        trap_hits_sorted.truncate(10);
         let bayes_summary = st.bayes_space.as_ref().map(|space| {
             serde_json::json!({
                 "remaining": space.remaining,
@@ -609,7 +617,7 @@ impl App {
                 "last_update_ts": space.last_update_ts,
             })
         });
-        serde_json::json!({
+        let mut stats = serde_json::json!({
             "attempts_total": st.attempts_total,
             "success_total": st.success_total,
             "unique_ips": st.by_ip.len(),
@@ -628,7 +636,20 @@ impl App {
             "lock_until": st.lock_until,
             "leaderboard": lb.into_iter().map(|(ip,rec)| serde_json::json!([ip, rec.wins, rec.best_attempts])).collect::<Vec<_>>(),
             "bayes": bayes_summary
-        })
+        });
+        if self.cfg.feature_extended_stats {
+            if let Some(obj) = stats.as_object_mut() {
+                obj.insert(
+                    "trap_hits".to_string(),
+                    serde_json::json!(trap_hits_sorted
+                        .into_iter()
+                        .map(|(k, v)| serde_json::json!([k, v]))
+                        .collect::<Vec<_>>()),
+                );
+                obj.insert("lock_events".to_string(), serde_json::json!(st.lock_events));
+            }
+        }
+        stats
     }
 
     pub async fn publish_stats(&self) {
@@ -769,6 +790,12 @@ impl App {
                 cows: None,
             };
             record_event(&mut st, &evt);
+            if self.cfg.feature_extended_stats {
+                st.lock_events = st.lock_events.saturating_add(1);
+                if st.traps.contains(&evt.msg) {
+                    *st.trap_hits.entry(evt.msg.clone()).or_default() += 1;
+                }
+            }
             let _ = self.publish_message(evt.clone()).await;
             #[cfg(feature = "persistence_sqlite")]
             self.persist_attempt(&evt, &response, &mut st);
@@ -829,6 +856,9 @@ impl App {
             cows: response.cows,
         };
         record_event(&mut st, &evt);
+        if self.cfg.feature_extended_stats && st.traps.contains(&evt.msg) {
+            *st.trap_hits.entry(evt.msg.clone()).or_default() += 1;
+        }
         if st.traps.contains(&evt.msg) {
             trap_payload = Some(
                 serde_json::json!({"type":"trap","ts": now, "data": {"ip": ip.clone(), "msg": msg.clone()}}),
@@ -915,6 +945,9 @@ impl App {
         }
 
         response.locked = response.locked || st.lock_until > now;
+        if self.cfg.feature_extended_stats && response.locked {
+            st.lock_events = st.lock_events.saturating_add(1);
+        }
 
         #[cfg(feature = "persistence_sqlite")]
         self.persist_attempt(&evt, &response, &mut st);
@@ -1135,6 +1168,8 @@ mod tests {
             enable_metrics_game: metrics,
             sqlite_enable: false,
             sqlite_path: None,
+            feature_extended_stats: false,
+            feature_leaderboard_api: false,
         }
     }
 
@@ -1376,5 +1411,71 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM guesses", [], |row| row.get(0))
             .expect("count rows");
         assert_eq!(count, 1);
+    }
+
+    #[tokio::test]
+    async fn extended_stats_capture_trap_hits() {
+        let mut cfg = test_config("123456", false, false);
+        cfg.feature_extended_stats = true;
+        cfg.traps_raw = "000000".to_string();
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let _ = app
+            .process_attempt(
+                "1.1.1.1".to_string(),
+                "000000".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+
+        let stats = app.stats_json().await;
+        assert!(stats.get("trap_hits").is_some());
+    }
+
+    #[tokio::test]
+    async fn extended_stats_track_lock_events() {
+        let mut cfg = test_config("123456", false, false);
+        cfg.feature_extended_stats = true;
+        cfg.lock_threshold = 1;
+        cfg.lock_window = 60;
+        cfg.lock_duration = 5;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let _ = app
+            .process_attempt(
+                "2.2.2.2".to_string(),
+                "111111".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+
+        let resp = app
+            .process_attempt(
+                "2.2.2.2".to_string(),
+                "222222".to_string(),
+                "TEST",
+                None,
+                "HTTP/1.1",
+                Some(8088),
+            )
+            .await;
+
+        assert!(resp.locked);
+        let stats = app.stats_json().await;
+        assert!(
+            stats
+                .get("lock_events")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 1
+        );
     }
 }

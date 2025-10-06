@@ -274,6 +274,8 @@ fn build_config(test_mode: bool) -> Result<Config> {
         enable_metrics_game: parse_bool("ULTRASAFE_METRICS_GAME"),
         sqlite_enable: parse_bool("ULTRASAFE_DB_ENABLE"),
         sqlite_path: env::var("ULTRASAFE_DB_PATH").ok(),
+        feature_extended_stats: parse_bool("ULTRASAFE_FEATURE_EXTENDED_STATS"),
+        feature_leaderboard_api: parse_bool("ULTRASAFE_FEATURE_LEADERBOARD"),
     };
 
     if test_mode {
@@ -287,6 +289,8 @@ fn build_config(test_mode: bool) -> Result<Config> {
         cfg.enable_metrics_game = true;
         cfg.tls_enable = false;
         cfg.sqlite_enable = false;
+        cfg.feature_extended_stats = false;
+        cfg.feature_leaderboard_api = false;
     }
 
     validate_config(cfg)

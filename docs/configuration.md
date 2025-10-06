@@ -73,6 +73,11 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
   ./scripts/synthetic-client.py --origin http://127.0.0.1:8088 --rate 5
   ```
 
+## Feature Toggles
+
+- `ULTRASAFE_FEATURE_EXTENDED_STATS=1` adds trap analytics (hit counts and lock events) to `/stats`.
+- `ULTRASAFE_FEATURE_LEADERBOARD=1` exposes `GET /leaderboard` for an at-a-glance win table.
+
 ## TLS & Admin Access
 
 - Toggle TLS by setting `ULTRASAFE_TLS_ENABLE=1`. Supply `ULTRASAFE_TLS_CERT_PATH` and `ULTRASAFE_TLS_KEY_PATH` for filesystem certificates, or set `ULTRASAFE_TLS_SELF_SIGNED=1` to generate an ephemeral dev certificate.
@@ -106,6 +111,8 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_DB_ENABLE` | `false` | Enable SQLite persistence (requires build with `--features persistence_sqlite`). |
 | `ULTRASAFE_DB_PATH` | (unset) | Path to the SQLite database file used when persistence is enabled. |
 | `ULTRASAFE_LOG_FORMAT` | `text` | Log output format: `text` (default) or `json`. |
+| `ULTRASAFE_FEATURE_EXTENDED_STATS` | `false` | Include trap hit and lock event analytics in `/stats`. |
+| `ULTRASAFE_FEATURE_LEADERBOARD` | `false` | Enable the `/leaderboard` API endpoint. |
 | `ULTRASAFE_TLS_ENABLE` | `false` | Enable HTTPS listener using Rustls. |
 | `ULTRASAFE_TLS_CERT_PATH` | (unset) | Path to PEM-encoded certificate for TLS mode. |
 | `ULTRASAFE_TLS_KEY_PATH` | (unset) | Path to PEM-encoded private key for TLS mode. |

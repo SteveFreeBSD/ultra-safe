@@ -73,6 +73,13 @@ Use the provided `scripts/synthetic-client.py` for combined SSE/guess testing, o
 | `scripts/synthetic-client.py` | Streams SSE while sending random guesses at a configurable rate. |
 | `scripts/examples/bruteforce.sh` | Naïve brute-force loop using `curl`; helpful for demonstrating rate limits. |
 | `scripts/examples/sse-watch.py` | Lightweight SSE watcher that prints event summaries. |
+| `loadtest/hammer.py` | High-rate stress harness for validating lockdown behaviour. |
+
+### Extended Analytics (Feature Flag)
+
+- Enable `ULTRASAFE_FEATURE_EXTENDED_STATS=1` to add `trap_hits` (`[trap, count]`) and `lock_events` summaries to `/stats`.
+- Enable `ULTRASAFE_FEATURE_LEADERBOARD=1` to serve `GET /leaderboard` with the sorted win table.
+- These toggles let you A/B new analytics without impacting the baseline experience.
 
 ## Stats Endpoint Snapshot
 

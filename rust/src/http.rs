@@ -20,7 +20,7 @@ use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::{error, warn};
 
-use crate::state::{now_ts, App, BayesSnapshot, SseFrame};
+use crate::state::{now_ts, App, BayesSnapshot, LeaderRec, SseFrame};
 use regex::Regex;
 
 static GRAPHQL_REGEX: Lazy<Option<Regex>> =
@@ -54,7 +54,7 @@ pub fn app_router(app: App) -> Router {
             admin_token_mw,
         ));
 
-    Router::new()
+    let mut router = Router::new()
         .route("/health", get(health))
         .merge(admin_routes)
         .route("/sse", get(sse))
@@ -65,8 +65,13 @@ pub fn app_router(app: App) -> Router {
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
-        .layer(DefaultBodyLimit::max(1024))
-        .with_state(app)
+        .layer(DefaultBodyLimit::max(1024));
+
+    if app.cfg.feature_leaderboard_api {
+        router = router.route("/leaderboard", get(leaderboard));
+    }
+
+    router.with_state(app)
 }
 
 async fn cors_mw(
@@ -185,6 +190,45 @@ async fn health() -> impl IntoResponse {
 
 async fn stats(State(app): State<App>) -> impl IntoResponse {
     Json(app.stats_json().await)
+}
+
+async fn leaderboard(State(app): State<App>) -> impl IntoResponse {
+    if !app.cfg.feature_leaderboard_api {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "leaderboard_disabled"})),
+        );
+    }
+
+    let st = app.state.read().await;
+    let mut board: Vec<(String, LeaderRec)> = st
+        .leaderboard
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    board.sort_by(|a, b| {
+        let (aw, bw) = (a.1.wins, b.1.wins);
+        if bw != aw {
+            return bw.cmp(&aw);
+        }
+        let ab = a.1.best_attempts.unwrap_or(u64::MAX);
+        let bb = b.1.best_attempts.unwrap_or(u64::MAX);
+        ab.cmp(&bb)
+    });
+    (
+        StatusCode::OK,
+        Json(json!({
+            "leaderboard": board
+                .into_iter()
+                .map(|(ip, rec)| json!({
+                    "ip": ip,
+                    "wins": rec.wins,
+                    "best_attempts": rec.best_attempts,
+                    "last_win_ts": rec.last_win_ts
+                }))
+                .collect::<Vec<_>>()
+        })),
+    )
 }
 
 async fn rotate_round(State(app): State<App>) -> impl IntoResponse {
