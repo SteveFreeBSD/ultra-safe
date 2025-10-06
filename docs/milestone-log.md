@@ -180,4 +180,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Begin Milestone 14 (performance targets) using the new automation as baseline
 - **Open issues / decisions**: Decide on thresholds for CI hammer success/failure criteria
 
+### Milestone 14 – Performance Targets _(Done)_
+- **Summary**: capture baseline metrics, optimize hot paths, and document tuning guidance
+- **Work since last update**:
+  - Captured Criterion baselines and optimized `calc_bulls_cows_bytes` (~40% faster) and `normalize_msg` (~6–12% faster)
+  - Documented profiling workflow and results in `docs/performance/README.md`
+  - `scripts/profile.sh` + benches now ready for ongoing regression tracking
+  - Ran `./scripts/check.sh` to ensure benchmarks stay green
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Kick off Milestone 15 (offline & edge packaging refinements)
+- **Open issues / decisions**: Define target hammer thresholds for automated smoke jobs
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

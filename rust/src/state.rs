@@ -1176,19 +1176,27 @@ pub fn calc_bulls_cows_bytes(secret: &[u8], guess: &[u8]) -> (u8, u8) {
     let mut secret_counts = [0u8; 10];
     let mut guess_counts = [0u8; 10];
 
-    for (&s, &g) in secret.iter().zip(guess.iter()) {
+    let mut idx = 0usize;
+    let len = secret.len().min(guess.len());
+
+    while idx < len {
+        let s = secret[idx];
+        let g = guess[idx];
         if s == g {
-            bulls = bulls.saturating_add(1);
+            bulls += 1;
         } else {
-            secret_counts[(s - b'0') as usize] =
-                secret_counts[(s - b'0') as usize].saturating_add(1);
-            guess_counts[(g - b'0') as usize] = guess_counts[(g - b'0') as usize].saturating_add(1);
+            secret_counts[(s - b'0') as usize] += 1;
+            guess_counts[(g - b'0') as usize] += 1;
         }
+        idx += 1;
     }
 
-    let cows = (0..10)
-        .map(|idx| secret_counts[idx].min(guess_counts[idx]))
-        .fold(0u8, |acc, c| acc.saturating_add(c));
+    let mut cows = 0u8;
+    idx = 0;
+    while idx < 10 {
+        cows += secret_counts[idx].min(guess_counts[idx]);
+        idx += 1;
+    }
 
     (bulls, cows)
 }
