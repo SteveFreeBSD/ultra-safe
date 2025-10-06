@@ -25,6 +25,7 @@ This repository now has a lightweight documentation cadence so work can pause at
 | `docs/deployment/README.md`        | Docker and systemd packaging instructions.                                    |
 | `docs/gameplay/handbook.md`        | Player handbook, payload schemas, and rate-limit guidance.                    |
 | `docs/load-testing/README.md`      | Hammer script usage and load-test reporting checklist.                        |
+| `docs/runbooks/production-launch.md` | Production launch and rollback checklist.                                   |
 | `docs/configuration.md`            | Environment variable reference and profile examples.                           |
 | `.github/pull_request_template.md` | Required PR summary, testing evidence, and rollback notes.                     |
 

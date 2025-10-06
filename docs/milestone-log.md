@@ -121,4 +121,15 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Begin Milestone 9 (production launch checklist)
 - **Open issues / decisions**: Consider automating hammer execution in CI once staging infrastructure is available
 
+### Milestone 9 – Production Launch Checklist _(Done)_
+- **Summary**: compile operational checklist for pre-launch readiness
+- **Work since last update**:
+  - Authored production runbook covering staging dry-run, launch, backups, and rollback steps
+  - Added README pointers for operators and recorded findings in work notes
+  - Ran `./scripts/check.sh` to keep baseline tests passing
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Move to Milestone 10 (post-launch iterations)
+- **Open issues / decisions**: Finalise long-term backup storage strategy with ops
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.
