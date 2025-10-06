@@ -110,4 +110,15 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Initiate Milestone 8 (security/load tests) with dedicated stress tooling
 - **Open issues / decisions**: Consider exit-code conventions for partial wins in future advanced clients
 
+### Milestone 8 – Security/Load Tests _(Done)_
+- **Summary**: validate lockouts and traps under stress and capture recommended thresholds
+- **Work since last update**:
+  - Added `loadtest/hammer.py` hammer script plus load-testing handbook
+  - Documented expected lock thresholds and reporting workflow
+  - Ran `./scripts/check.sh` to ensure baseline tests still pass
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Begin Milestone 9 (production launch checklist)
+- **Open issues / decisions**: Consider automating hammer execution in CI once staging infrastructure is available
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.
