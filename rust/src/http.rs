@@ -2,8 +2,8 @@
 use std::{net::IpAddr, net::SocketAddr, time::Duration};
 
 use axum::{
-    body::Body,
-    extract::{Bytes, DefaultBodyLimit, ConnectInfo, State},
+    body::{Body, Bytes},
+    extract::{ConnectInfo, DefaultBodyLimit, State},
     http::{header, header::HeaderName, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::Next,
     response::{
@@ -19,8 +19,8 @@ use hmac::{Hmac, Mac};
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use serde_json::json;
-use tokio_stream::wrappers::BroadcastStream;
 use sha2::Sha256;
+use tokio_stream::wrappers::BroadcastStream;
 use tracing::{error, warn};
 
 use crate::state::{now_ts, App, BayesSnapshot, LeaderRec, SseFrame};
@@ -70,7 +70,10 @@ pub fn app_router(app: App) -> Router {
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
-        .layer(axum::middleware::from_fn_with_state(app.clone(), ip_filter_mw))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            ip_filter_mw,
+        ))
         .layer(DefaultBodyLimit::max(1024));
 
     if app.cfg.feature_graphql_enable {
@@ -111,16 +114,13 @@ async fn cors_mw(
 
 async fn ip_filter_mw(
     State(app): State<App>,
-    mut req: Request<Body>,
+    req: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
     if let Some(ip) = extract_client_ip(&req) {
         if !app.check_ip_allowed(ip).await {
-            let mut res = (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "forbidden"})),
-            )
-                .into_response();
+            let mut res =
+                (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"}))).into_response();
             apply_common_headers(res.headers_mut());
             return Err(res);
         }
@@ -239,10 +239,7 @@ fn verify_hmac(headers: &HeaderMap, key: &[u8], body: &[u8]) -> Result<(), ()> {
         .and_then(|value| value.to_str().ok())
         .ok_or(())?;
 
-    let signature_hex = signature_header
-        .strip_prefix("sha256=")
-        .ok_or(())?
-        .trim();
+    let signature_hex = signature_header.strip_prefix("sha256=").ok_or(())?.trim();
 
     let signature = decode(signature_hex).map_err(|_| ())?;
     let mut mac = HmacSha256::new_from_slice(key).map_err(|_| ())?;
@@ -634,7 +631,7 @@ async fn sse(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{http::Request, Router};
+    use axum::{body::to_bytes, http::Request};
     use serde_json::Value;
     use std::net::SocketAddr;
     use tower::ServiceExt;
@@ -756,7 +753,7 @@ mod tests {
         let reload_res = router.clone().oneshot(reload).await.unwrap();
         assert_eq!(reload_res.status(), StatusCode::OK);
 
-        let body = hyper::body::to_bytes(reload_res.into_body()).await.unwrap();
+        let body = to_bytes(reload_res.into_body(), 16 * 1024).await.unwrap();
         let json: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["allow_entries"].as_u64(), Some(1));
 
@@ -765,14 +762,20 @@ mod tests {
             .extension(ConnectInfo(SocketAddr::from(([172, 16, 0, 42], 8088))))
             .body(Body::empty())
             .unwrap();
-        assert_eq!(router.clone().oneshot(allowed).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(
+            router.clone().oneshot(allowed).await.unwrap().status(),
+            StatusCode::OK
+        );
 
         let blocked = Request::builder()
             .uri("/health")
             .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 8088))))
             .body(Body::empty())
             .unwrap();
-        assert_eq!(router.oneshot(blocked).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            router.oneshot(blocked).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
 
         std::env::remove_var("ULTRASAFE_IP_ALLOW");
         std::env::remove_var("ULTRASAFE_IP_BLOCK");

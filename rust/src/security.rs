@@ -48,7 +48,7 @@ pub fn parse_ip_list(raw: &str) -> Result<Vec<IpNet>> {
                 Some(trimmed)
             }
         })
-        .map(|item| parse_ipnet(item))
+        .map(parse_ipnet)
         .collect()
 }
 

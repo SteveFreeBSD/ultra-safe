@@ -23,9 +23,9 @@ use tokio::{
 use prometheus::{Encoder, Gauge, IntCounter, IntGauge, Opts, Registry, TextEncoder};
 use tracing::{error, info};
 
+use crate::security::{load_ip_policy_from_env, IpPolicy};
 #[cfg(feature = "persistence_sqlite")]
 use crate::storage::{AttemptRecord, SqliteStore};
-use crate::security::{load_ip_policy_from_env, IpPolicy};
 
 #[derive(Clone)]
 pub struct Config {
@@ -136,7 +136,7 @@ pub struct GuessResponse {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct BayesSpace {
+pub struct BayesSpace {
     pin_len: usize,
     possible: Vec<bool>,
     remaining: u32,
@@ -1108,12 +1108,11 @@ fn choose_secret(pin_env: Option<String>, pin_min: usize, pin_max: usize) -> Str
         let n = d.len().clamp(4, 8);
         return format!("{:0>width$}", &d[..n], width = n);
     }
-    let len = rand::thread_rng().gen_range(pin_min..=pin_max).max(1);
+    let mut rng = rand::thread_rng();
+    let len = rng.gen_range(pin_min..=pin_max).max(1);
     let mut s = String::with_capacity(len);
     for _ in 0..len {
-        s.push(char::from(
-            b'0' + (rand::thread_rng().gen_range(0..10) as u8),
-        ));
+        s.push(char::from(b'0' + rng.gen_range(0..10) as u8));
     }
     s
 }
@@ -1138,7 +1137,19 @@ fn parse_pin_value(msg: &str) -> Option<u64> {
 pub fn normalize_msg(raw: &str, pin_len: usize) -> String {
     let s = raw.trim();
     if s.chars().all(|c| c.is_ascii_digit()) {
-        format!("PIN {:0>width$}", s, width = pin_len.max(1))
+        let len = pin_len.max(1);
+        let digits = if s.len() > len {
+            &s[s.len() - len..]
+        } else {
+            s
+        };
+        let mut out = String::with_capacity(4 + len);
+        out.push_str("PIN ");
+        for _ in 0..(len.saturating_sub(digits.len())) {
+            out.push('0');
+        }
+        out.push_str(digits);
+        out
     } else {
         s.chars().take(200).collect()
     }
@@ -1160,7 +1171,7 @@ fn write_digits(mut value: u32, out: &mut [u8]) {
     }
 }
 
-fn calc_bulls_cows_bytes(secret: &[u8], guess: &[u8]) -> (u8, u8) {
+pub fn calc_bulls_cows_bytes(secret: &[u8], guess: &[u8]) -> (u8, u8) {
     let mut bulls = 0u8;
     let mut secret_counts = [0u8; 10];
     let mut guess_counts = [0u8; 10];

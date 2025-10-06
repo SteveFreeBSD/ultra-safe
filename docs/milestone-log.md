@@ -156,4 +156,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Prepare Milestone 12 (performance profiling & tuning)
 - **Open issues / decisions**: Decide whether to integrate IP/HMAC settings into automated deployment tooling
 
+### Milestone 12 – Performance Profiling & Tuning _(Done)_
+- **Summary**: measure hot paths and provide tooling for ongoing performance analysis
+- **Work since last update**:
+  - Added Criterion bench suite (`core_benches`) and `scripts/profile.sh` for repeatable profiling
+  - Optimized `normalize_msg` allocations and secret generation RNG usage
+  - Captured guidance in `docs/performance/README.md` for future profiling runs
+  - Ran `./scripts/check.sh` to include benches in the regression suite
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Kick off Milestone 13 (observability automation) focusing on CI load smoke tests
+- **Open issues / decisions**: Establish performance targets (latency/RPS) informed by hammer benchmarks
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.
