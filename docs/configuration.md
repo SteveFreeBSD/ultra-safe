@@ -44,6 +44,12 @@ These ready-to-edit profiles live under `config/`:
 
 Any file ending in `.env` will be picked up by the loader when referenced via `ULTRASAFE_ENV`.
 
+## Production Secrets & Profiles
+
+- Do not commit production `.env` files. Keep them outside the repository (e.g., `/etc/ultrasafe/prod.env`) and point `ULTRASAFE_ENV_FILE` at that path in systemd or the process manager.
+- Store high-sensitivity values such as `ULTRASAFE_BAYES_TOKEN` and database paths in the external file and ensure file permissions limit access to the service account.
+- For container deployments, inject the same variables via secrets management (Docker secrets, Kubernetes `Secret`, etc.) and set `ULTRASAFE_ENV_FILE` only when a file-based workflow is required.
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -53,7 +59,7 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 | `ULTRASAFE_HOST` | `127.0.0.1` | Listen address for the HTTP server. |
 | `ULTRASAFE_PORT` | `8088` | TCP port for HTTP/1.1 and WS endpoints. |
 | `ULTRASAFE_WS_PATH` | `/ws` | WebSocket upgrade path. |
-| `ULTRASAFE_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS allow list; `*` for permissive dev mode. |
+| `ULTRASAFE_ALLOWED_ORIGINS` | *(empty)* | Comma-separated CORS allow list; entries must be `http(s)://host[:port]` or a single `*`. |
 | `ULTRASAFE_PIN` | (unset) | Fixed PIN for the round; omit to randomise every round. |
 | `ULTRASAFE_PIN_MIN` | `4` | Minimum PIN length in digits. |
 | `ULTRASAFE_PIN_MAX` | `6` | Maximum PIN length in digits. |

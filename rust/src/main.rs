@@ -9,6 +9,7 @@ mod storage;
 mod ws;
 
 use anyhow::{bail, Context, Result};
+use hyper::Uri;
 use state::{App, Config};
 use std::{env, net::SocketAddr, path::Path, time::Duration};
 use tokio::{net::TcpListener, signal};
@@ -163,7 +164,18 @@ fn load_env() -> Result<Option<String>> {
 
 fn build_config(test_mode: bool) -> Result<Config> {
     let allowed_origins = env::var("ULTRASAFE_ALLOWED_ORIGINS")
-        .map(|s| s.split(',').map(|s| s.trim().to_string()).collect())
+        .map(|s| {
+            s.split(',')
+                .filter_map(|token| {
+                    let trimmed = token.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                })
+                .collect()
+        })
         .unwrap_or_else(|_| Vec::new());
 
     let mut cfg = Config {
@@ -228,6 +240,7 @@ fn parse_bool(key: &str) -> bool {
 }
 
 fn validate_config(cfg: Config) -> Result<Config> {
+    validate_allowed_origins(&cfg.allowed_origins)?;
     if cfg.pin_min == 0 || cfg.pin_max == 0 {
         bail!("pin length must be >= 1");
     }
@@ -244,4 +257,45 @@ fn validate_config(cfg: Config) -> Result<Config> {
         bail!("ULTRASAFE_BAYES_TOKEN must be set when bayes endpoint is enabled");
     }
     Ok(cfg)
+}
+
+fn validate_allowed_origins(origins: &[String]) -> Result<()> {
+    if origins.is_empty() {
+        return Ok(());
+    }
+
+    let mut saw_wildcard = false;
+    for origin in origins {
+        if origin == "*" {
+            saw_wildcard = true;
+            continue;
+        }
+
+        let parsed: Uri = origin
+            .parse()
+            .with_context(|| format!("invalid origin '{origin}'"))?;
+
+        let Some(scheme) = parsed.scheme_str() else {
+            bail!("origin '{origin}' must include a scheme (http or https)");
+        };
+        if scheme != "http" && scheme != "https" {
+            bail!("origin '{origin}' must use http or https scheme");
+        }
+
+        if parsed.host().is_none() {
+            bail!("origin '{origin}' must include a host");
+        }
+
+        if let Some(path_and_query) = parsed.path_and_query() {
+            if path_and_query.path() != "/" || path_and_query.query().is_some() {
+                bail!("origin '{origin}' cannot include a path or query");
+            }
+        }
+    }
+
+    if saw_wildcard && origins.len() > 1 {
+        bail!("'ULTRASAFE_ALLOWED_ORIGINS' cannot mix '*' with explicit origins");
+    }
+
+    Ok(())
 }
