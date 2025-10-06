@@ -23,6 +23,7 @@ This repository now has a lightweight documentation cadence so work can pause at
 | `docs/tooling/sqlite-schema.sql`   | Baseline schema for the optional SQLite persistence backend.                   |
 | `docs/tooling/prometheus-scrape.yml` | Example Prometheus scrape job targeting the UltraSafe metrics endpoint.       |
 | `docs/deployment/README.md`        | Docker and systemd packaging instructions.                                    |
+| `docs/tooling/offline.md`          | Guidance for vendoring dependencies and offline tarballs.                     |
 | `docs/gameplay/handbook.md`        | Player handbook, payload schemas, and rate-limit guidance.                    |
 | `docs/load-testing/README.md`      | Hammer script usage and load-test reporting checklist.                        |
 | `docs/runbooks/production-launch.md` | Production launch and rollback checklist.                                   |

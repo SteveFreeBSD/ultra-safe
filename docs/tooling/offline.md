@@ -24,3 +24,7 @@
    Commit the `vendor/` directory (or place it on shared storage) so CI and local developers can build without the public registry.
 
 Until one of these strategies is in place, `cargo clippy` will fail in a network-restricted lab with errors similar to `Could not resolve host: static.crates.io`.
+
+## Shipping Binaries
+
+Use `./scripts/dist.sh` in a networked workspace to produce a tarball containing the release binary, sample configuration, and documentation. Copy the resulting archive to the offline host, extract, and run `bin/ultrasafe-rs` (see `docs/deployment/README.md` for systemd examples).

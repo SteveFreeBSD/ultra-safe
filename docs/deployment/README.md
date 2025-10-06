@@ -53,6 +53,22 @@ WantedBy=multi-user.target
 
 Ensure `/etc/ultrasafe.env` contains sensitive overrides (e.g., `ULTRASAFE_ADMIN_TOKEN`).
 
+## Offline Tarball Distribution
+
+To build a self-contained tarball (binary + sample configs + docs):
+
+```bash
+./scripts/dist.sh
+```
+
+The script produces `ultrasafe-<version>.tar.gz` containing:
+
+- `bin/ultrasafe-rs` – release binary
+- `config/*.env` – sample environment profiles
+- `README-dist.md`, `docs/` – deployment/config references
+
+Extract on the target host and run `bin/ultrasafe-rs` (see systemd example above). No Docker runtime is required.
+
 ## CI / Build Notes
 
 - Run `./scripts/check.sh` before packaging to verify fmt/clippy/tests.

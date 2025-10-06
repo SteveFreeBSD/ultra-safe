@@ -192,4 +192,13 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Kick off Milestone 15 (offline & edge packaging refinements)
 - **Open issues / decisions**: Define target hammer thresholds for automated smoke jobs
 
+### Milestone 15 – Offline & Edge Deployments _(In progress)_
+- **Summary**: deliver self-contained distribution artifacts and offline deployment guidance
+- **Work since last update**:
+  - Created `feature/milestone-15` branch and documented todo list in work notes
+- **Tests**:
+  - _(not yet run)_
+- **Next step**: Implement tarball dist script, update deployment/offline docs, and prep runbook changes
+- **Open issues / decisions**: Determine offline crate mirror process for CI integration
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.
