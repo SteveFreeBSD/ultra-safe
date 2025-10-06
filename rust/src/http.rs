@@ -21,7 +21,9 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::Sha256;
 use tokio_stream::wrappers::BroadcastStream;
+use tower_http::trace::TraceLayer;
 use tracing::{error, warn};
+use uuid::Uuid;
 
 use crate::state::{now_ts, App, BayesSnapshot, LeaderRec, SseFrame};
 use regex::Regex;
@@ -69,6 +71,40 @@ pub fn app_router(app: App) -> Router {
         .route("/bayes-update", post(bayes_update))
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(|request: &Request<_>| {
+                    let request_id = Uuid::new_v4();
+                    let method = request.method().clone();
+                    let path = request.uri().path().to_string();
+                    let remote = extract_client_ip(request)
+                        .map(|ip| ip.to_string())
+                        .unwrap_or_else(|| "<unknown>".to_string());
+                    tracing::info_span!(
+                        "http.request",
+                        request_id = %request_id,
+                        method = %method,
+                        path = %path,
+                        remote_ip = %remote,
+                        status = tracing::field::Empty,
+                        latency_ms = tracing::field::Empty
+                    )
+                })
+                .on_response(
+                    |response: &Response<_>, latency: Duration, span: &tracing::Span| {
+                        span.record(
+                            "status",
+                            tracing::field::display(response.status().as_u16()),
+                        );
+                        span.record("latency_ms", tracing::field::display(latency.as_millis()));
+                        tracing::info!(
+                            status = response.status().as_u16(),
+                            latency_ms = latency.as_millis(),
+                            "request completed"
+                        );
+                    },
+                ),
+        )
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),

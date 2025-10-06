@@ -168,4 +168,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Kick off Milestone 13 (observability automation) focusing on CI load smoke tests
 - **Open issues / decisions**: Establish performance targets (latency/RPS) informed by hammer benchmarks
 
+### Milestone 13 – Observability Automation _(Done)_
+- **Summary**: automate request tracing and provide repeatable smoke checks/dashboards
+- **Work since last update**:
+  - Added `TraceLayer` request logging with request IDs, latency, and remote IP fields
+  - Delivered `scripts/ci-smoke.sh` to build, launch, hammer, and validate the server locally
+  - Checked in starter Grafana dashboards under `docs/observability/dashboards/`
+  - Ran `./scripts/check.sh` to validate the changes
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Begin Milestone 14 (performance targets) using the new automation as baseline
+- **Open issues / decisions**: Decide on thresholds for CI hammer success/failure criteria
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

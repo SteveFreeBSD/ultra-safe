@@ -25,6 +25,11 @@ Use the helper script to run benchmarks and, when available, generate a flamegra
 - If `cargo-flamegraph` is installed, captures a flamegraph focused on `normalize_msg`.
 - Accepts extra arguments passed through to Criterion benches.
 
+## Request Tracing & Logs
+
+- `TraceLayer` emits log spans with `request_id`, `method`, `path`, `status`, `latency_ms`, and `remote_ip`. The fields appear in both text and JSON log formats (controlled by `ULTRASAFE_LOG_FORMAT`).
+- Log aggregators (e.g., Loki) can slice on `request_id` to correlate traces; the sample dashboard under `docs/observability/dashboards/` expects these fields.
+
 ## Optimization Notes
 
 - `normalize_msg` now minimizes allocations by pre-sizing the output string and padding digits manually.

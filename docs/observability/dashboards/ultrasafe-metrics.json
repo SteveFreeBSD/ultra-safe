@@ -1,0 +1,25 @@
+{
+  "title": "UltraSafe Metrics",
+  "panels": [
+    {
+      "type": "graph",
+      "title": "Lock Events",
+      "targets": [
+        {
+          "expr": "sum(rate(ultrasafe_lock_events_total[5m]))",
+          "legendFormat": "lock events"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Attempts per Minute",
+      "targets": [
+        {
+          "expr": "sum(rate(ultrasafe_attempts_total[1m]))",
+          "legendFormat": "attempts/min"
+        }
+      ]
+    }
+  ]
+}

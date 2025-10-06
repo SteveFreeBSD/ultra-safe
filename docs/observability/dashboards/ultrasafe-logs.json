@@ -1,0 +1,22 @@
+{
+  "title": "UltraSafe Request Logs",
+  "panels": [
+    {
+      "type": "table",
+      "title": "Recent Requests",
+      "targets": [
+        {
+          "expr": "{app=\"ultrasafe\"}"
+        }
+      ],
+      "columns": [
+        {"text": "request_id"},
+        {"text": "method"},
+        {"text": "path"},
+        {"text": "status"},
+        {"text": "latency_ms"},
+        {"text": "remote_ip"}
+      ]
+    }
+  ]
+}
