@@ -221,4 +221,15 @@ Use this log to track milestone progress. Update the relevant section at the end
   - `./scripts/check.sh` → ✅
 - **Next step**: Plan Milestone 18 (Persistence Evolution & Retention) and branch handoff
 
+### Milestone 18 – Persistence Evolution & Retention _(In progress)_
+- **Summary**: harden the optional SQLite path with retention, schema migrations, and export tooling
+- **Work since last update**:
+  - Tuned SQLite startup (WAL, synchronous, checkpoint cadence) and introduced schema versioning + covering indexes
+  - Added batched retention pruning with configurable horizon, plus a feature-gated CLI exporter for JSON/CSV snapshots
+  - Updated configuration/deployment docs with retention knobs, export workflow, and persistence-monitoring guidance
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+  - `cargo test --features persistence_sqlite` → ✅
+- **Next step**: Finalise Milestone 18 documentation, run a persistence-enabled smoke, and prep Milestone 19 branch once changes land
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

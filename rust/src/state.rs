@@ -71,6 +71,8 @@ pub struct Config {
     #[cfg_attr(not(feature = "persistence_sqlite"), allow(dead_code))]
     pub sqlite_enable: bool,
     pub sqlite_path: Option<String>,
+    pub sqlite_retention_days: u32,
+    pub sqlite_prune_batch: u32,
     pub feature_extended_stats: bool,
     pub feature_leaderboard_api: bool,
     pub ip_allow: Vec<IpNet>,
@@ -585,16 +587,24 @@ impl App {
     pub fn new(cfg: Config) -> Self {
         let (tx, _rx) = broadcast::channel(1024);
         #[cfg(feature = "persistence_sqlite")]
+        let retention_seconds = if cfg.sqlite_retention_days > 0 {
+            Some((cfg.sqlite_retention_days as i64).saturating_mul(86_400))
+        } else {
+            None
+        };
+        #[cfg(feature = "persistence_sqlite")]
+        let prune_stride = cfg.sqlite_prune_batch.max(1) as usize;
+        #[cfg(feature = "persistence_sqlite")]
         let store = if cfg.sqlite_enable {
-            cfg.sqlite_path
-                .as_ref()
-                .and_then(|path| match SqliteStore::new(path.as_str()) {
+            cfg.sqlite_path.as_ref().and_then(|path| {
+                match SqliteStore::new(path.as_str(), retention_seconds, prune_stride) {
                     Ok(db) => Some(db),
                     Err(err) => {
                         error!(path = %path, ?err, "failed to open sqlite store");
                         None
                     }
-                })
+                }
+            })
         } else {
             None
         };
@@ -1192,6 +1202,8 @@ pub fn baseline_config() -> Config {
         enable_metrics_game: false,
         sqlite_enable: false,
         sqlite_path: None,
+        sqlite_retention_days: 0,
+        sqlite_prune_batch: 500,
         feature_extended_stats: false,
         feature_leaderboard_api: false,
         ip_allow: Vec::new(),
@@ -1374,6 +1386,8 @@ mod tests {
             enable_metrics_game: metrics,
             sqlite_enable: false,
             sqlite_path: None,
+            sqlite_retention_days: 0,
+            sqlite_prune_batch: 500,
             feature_extended_stats: false,
             feature_leaderboard_api: false,
             ip_allow: Vec::new(),

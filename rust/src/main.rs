@@ -291,6 +291,8 @@ fn build_config(test_mode: bool) -> Result<Config> {
         enable_metrics_game: parse_bool("ULTRASAFE_METRICS_GAME"),
         sqlite_enable: parse_bool("ULTRASAFE_DB_ENABLE"),
         sqlite_path: env::var("ULTRASAFE_DB_PATH").ok(),
+        sqlite_retention_days: parse_env("ULTRASAFE_DB_RETENTION_DAYS", 0)?,
+        sqlite_prune_batch: parse_env("ULTRASAFE_DB_PRUNE_BATCH", 500)?,
         feature_extended_stats: parse_bool("ULTRASAFE_FEATURE_EXTENDED_STATS"),
         feature_leaderboard_api: parse_bool("ULTRASAFE_FEATURE_LEADERBOARD"),
         ip_allow,
@@ -390,6 +392,9 @@ fn validate_config(mut cfg: Config) -> Result<Config> {
     }
     if cfg.per_ip_threshold == 0 && cfg.per_ip_window < 0 {
         bail!("ULTRASAFE_PERIP_WINDOW cannot be negative");
+    }
+    if cfg.sqlite_prune_batch == 0 {
+        bail!("ULTRASAFE_DB_PRUNE_BATCH must be > 0");
     }
     if cfg.enable_bayes_endpoint && cfg.bayes_token.as_deref().unwrap_or("").is_empty() {
         bail!("ULTRASAFE_BAYES_TOKEN must be set when bayes endpoint is enabled");

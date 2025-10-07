@@ -31,6 +31,17 @@ docker run --rm -p 8088:8088 \
   ultrasafe:latest
 ```
 
+### Retention & WAL hygiene
+
+- Set `ULTRASAFE_DB_RETENTION_DAYS` to keep the on-disk database bounded. Rows older than the horizon are pruned in batches (`ULTRASAFE_DB_PRUNE_BATCH`, default `500`) and the WAL is checkpointed to prevent runaway growth.
+- Before tightening retention, export a snapshot:
+
+  ```bash
+  cargo run --features persistence_sqlite --bin export -- --db /data/attempts.db --format csv --since 1720000000
+  ```
+
+  The exporter emits JSONL by default; CSV is available via `--format csv`. Optional `--since/--until` arguments accept UNIX-second timestamps.
+
 ## Systemd Service (Binary Deploy)
 
 For environments that prefer direct binaries:

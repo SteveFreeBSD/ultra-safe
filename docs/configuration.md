@@ -62,6 +62,14 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
   ```
 
 - Administrative endpoints (`/stats`, `/metrics`, `/reset`, `/round/rotate`) require a bearer token once `ULTRASAFE_ADMIN_TOKEN` is set.
+- `ULTRASAFE_DB_RETENTION_DAYS` configures rolling retention; once set, older rows are pruned in small batches (`ULTRASAFE_DB_PRUNE_BATCH`, default `500`) and the WAL is checkpointed to keep disk usage predictable.
+- Use the feature-gated exporter to archive data before pruning:
+
+  ```bash
+  cargo run --features persistence_sqlite --bin export -- --db /var/lib/ultrasafe/attempts.db --format json --since 1720000000
+  ```
+
+  Supported formats are `json` (default JSONL) and `csv`; optional `--since` / `--until` arguments accept UNIX seconds.
 
 ## Logging & Metrics
 
@@ -132,6 +140,8 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_ROUND_COOLDOWN` | `5` | Cooldown (seconds) after a win before the next round can start. |
 | `ULTRASAFE_DB_ENABLE` | `false` | Enable SQLite persistence (requires build with `--features persistence_sqlite`). |
 | `ULTRASAFE_DB_PATH` | (unset) | Path to the SQLite database file used when persistence is enabled. |
+| `ULTRASAFE_DB_RETENTION_DAYS` | `0` | Retention horizon for SQLite data (0 disables pruning). |
+| `ULTRASAFE_DB_PRUNE_BATCH` | `500` | Number of inserts between retention sweeps; must be > 0. |
 | `ULTRASAFE_LOG_FORMAT` | `text` | Log output format: `text` (default) or `json`. |
 | `ULTRASAFE_FEATURE_EXTENDED_STATS` | `false` | Include trap hit and lock event analytics in `/stats`. |
 | `ULTRASAFE_FEATURE_LEADERBOARD` | `false` | Enable the `/leaderboard` API endpoint. |
