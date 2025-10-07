@@ -73,6 +73,11 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
   ./scripts/synthetic-client.py --origin http://127.0.0.1:8088 --rate 5
   ```
 
+- Key series:
+  - `ultrasafe_http_requests_total{method,path,status}` and `ultrasafe_http_request_duration_seconds_bucket{…}` power request rate and latency dashboards (see `docs/observability/dashboards/ultrasafe-metrics.json`).
+  - `ultrasafe_lock_events_total{kind="global|per_ip"}`, `ultrasafe_ip_denied_total`, and `ultrasafe_hmac_failures_total` track defensive actions.
+- Suggested SLO guardrails: keep `histogram_quantile(0.95, rate(ultrasafe_http_request_duration_seconds_bucket[5m])) < 0.25` seconds and `histogram_quantile(0.99, ...) < 1` second, while error responses (`status="4xx"`/`"5xx"`) stay below 0.1% of the overall request rate.
+
 ## Feature Toggles
 
 - `ULTRASAFE_FEATURE_EXTENDED_STATS=1` adds trap analytics (hit counts and lock events) to `/stats`.

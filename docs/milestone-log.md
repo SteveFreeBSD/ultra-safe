@@ -211,4 +211,14 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Next step**: Draft Milestone 17 (Metrics V2) plan and branch scaffold
 - **Open issues / decisions**: Determine offline crate mirror process for CI integration
 
+### Milestone 17 – Metrics V2 _(Done)_
+- **Summary**: instrument request latency/volume and defensive actions for Prometheus dashboards and SLOs
+- **Work since last update**:
+  - Added `ultrasafe_http_requests_total` counter (method/path/status), latency histogram, and middleware wiring for short-circuited responses
+  - Extended lock metrics to `lock_events_total{kind="global|per_ip"}` and introduced `ip_denied_total` / `hmac_failures_total`
+  - Updated docs with latency/error SLO guidance and refreshed `ultrasafe-metrics` Grafana dashboard panels
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Plan Milestone 18 (Persistence Evolution & Retention) and branch handoff
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

@@ -20,7 +20,10 @@ use tokio::{
     time::sleep,
 };
 
-use prometheus::{Encoder, Gauge, IntCounter, IntGauge, Opts, Registry, TextEncoder};
+use prometheus::{
+    Encoder, Gauge, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Opts,
+    Registry, TextEncoder,
+};
 use tracing::{error, info};
 
 use crate::security::{load_ip_policy_from_env, IpPolicy};
@@ -321,7 +324,11 @@ struct GameMetrics {
     current_round: IntGauge,
     pin_entropy_bits: Gauge,
     remaining_candidates: IntGauge,
-    lock_events: IntCounter,
+    lock_events: IntCounterVec,
+    http_requests: IntCounterVec,
+    http_latency: HistogramVec,
+    ip_denied_total: IntCounter,
+    hmac_failures_total: IntCounter,
 }
 
 impl GameMetrics {
@@ -356,11 +363,43 @@ impl GameMetrics {
         ))?;
         registry.register(Box::new(remaining_candidates.clone()))?;
 
-        let lock_events = IntCounter::with_opts(Opts::new(
-            "lock_events_total",
-            "Total lock events triggered",
-        ))?;
+        let lock_events = IntCounterVec::new(
+            Opts::new(
+                "lock_events_total",
+                "Total lock events triggered, labeled by source",
+            ),
+            &["kind"],
+        )?;
         registry.register(Box::new(lock_events.clone()))?;
+
+        let http_requests = IntCounterVec::new(
+            Opts::new(
+                "http_requests_total",
+                "Total HTTP requests handled by method, path, and status",
+            ),
+            &["method", "path", "status"],
+        )?;
+        registry.register(Box::new(http_requests.clone()))?;
+
+        let mut latency_opts = HistogramOpts::new(
+            "http_request_duration_seconds",
+            "Latency of HTTP requests handled by UltraSafe",
+        );
+        latency_opts.buckets = vec![0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
+        let http_latency = HistogramVec::new(latency_opts, &["method", "path", "status"])?;
+        registry.register(Box::new(http_latency.clone()))?;
+
+        let ip_denied_total = IntCounter::with_opts(Opts::new(
+            "ip_denied_total",
+            "Total requests denied by IP policy",
+        ))?;
+        registry.register(Box::new(ip_denied_total.clone()))?;
+
+        let hmac_failures_total = IntCounter::with_opts(Opts::new(
+            "hmac_failures_total",
+            "Total HMAC validation failures",
+        ))?;
+        registry.register(Box::new(hmac_failures_total.clone()))?;
 
         guesses_round.set(0);
         current_round.set(0);
@@ -375,6 +414,10 @@ impl GameMetrics {
             pin_entropy_bits,
             remaining_candidates,
             lock_events,
+            http_requests,
+            http_latency,
+            ip_denied_total,
+            hmac_failures_total,
         })
     }
 
@@ -401,8 +444,25 @@ impl GameMetrics {
         }
     }
 
-    fn observe_lock(&self) {
-        self.lock_events.inc();
+    fn observe_lock(&self, kind: &str) {
+        self.lock_events.with_label_values(&[kind]).inc();
+    }
+
+    fn observe_http_request(&self, method: &str, path: &str, status: u16, latency: Duration) {
+        let status_label = status.to_string();
+        let labels = [method, path, status_label.as_str()];
+        self.http_requests.with_label_values(&labels).inc();
+        self.http_latency
+            .with_label_values(&labels)
+            .observe(latency.as_secs_f64());
+    }
+
+    fn observe_ip_denied(&self) {
+        self.ip_denied_total.inc();
+    }
+
+    fn observe_hmac_failure(&self) {
+        self.hmac_failures_total.inc();
     }
 
     fn gather(&self) -> Option<String> {
@@ -760,6 +820,24 @@ impl App {
         self.metrics.as_ref().and_then(|m| m.gather())
     }
 
+    pub fn record_http_request(&self, method: &str, path: &str, status: u16, latency: Duration) {
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_http_request(method, path, status, latency);
+        }
+    }
+
+    pub fn record_ip_denied(&self) {
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_ip_denied();
+        }
+    }
+
+    pub fn record_hmac_failure(&self) {
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_hmac_failure();
+        }
+    }
+
     fn compute_bulls_cows(&self, secret: &str, guess: &str) -> (u8, u8) {
         if secret.len() != guess.len() {
             return (0, 0);
@@ -828,6 +906,11 @@ impl App {
         };
 
         if locked {
+            if per_ip_locked {
+                if let Some(metrics) = &metrics {
+                    metrics.observe_lock("per_ip");
+                }
+            }
             st.next_id += 1;
             let evt = Event {
                 id: st.next_id,
@@ -982,7 +1065,7 @@ impl App {
                 });
             }
             if let Some(metrics) = &metrics {
-                metrics.observe_lock();
+                metrics.observe_lock("global");
             }
         }
 
@@ -1471,6 +1554,77 @@ mod tests {
         app.start_round().await;
         let metrics = app.gather_metrics();
         assert!(metrics.is_some());
+    }
+
+    #[tokio::test]
+    async fn metrics_record_per_ip_lockouts() {
+        let mut cfg = test_config_full("123456", false, false, false, true);
+        cfg.per_ip_threshold = 1;
+        cfg.per_ip_window = 60;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let _ = app
+            .process_attempt(
+                "203.0.113.10".to_string(),
+                "000000".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+
+        let resp = app
+            .process_attempt(
+                "203.0.113.10".to_string(),
+                "000001".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+        assert!(resp.locked);
+
+        let metrics = app.gather_metrics().expect("metrics available");
+        assert!(
+            metrics.contains(r#"lock_events_total{kind="per_ip"} 1"#),
+            "per-ip lock counter missing:\n{metrics}"
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_record_global_lockouts() {
+        let mut cfg = test_config_full("123456", false, false, false, true);
+        cfg.lock_threshold = 2;
+        cfg.lock_window = 60;
+        cfg.lock_duration = 5;
+        cfg.per_ip_threshold = 0;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        for attempt in 0..2 {
+            let resp = app
+                .process_attempt(
+                    "198.51.100.42".to_string(),
+                    format!("PIN 00000{attempt}"),
+                    "POST",
+                    None,
+                    "HTTP/1.1",
+                    None,
+                )
+                .await;
+            if attempt < 1 {
+                assert!(!resp.locked, "first attempt should not be locked: {resp:?}");
+            }
+        }
+
+        let metrics = app.gather_metrics().expect("metrics available");
+        assert!(
+            metrics.contains(r#"lock_events_total{kind="global"} 1"#),
+            "global lock counter missing:\n{metrics}"
+        );
     }
 
     #[tokio::test]

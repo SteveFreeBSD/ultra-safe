@@ -1,5 +1,5 @@
 //! Axum HTTP server: routes, SSE, GraphQL, CORS
-use std::{net::IpAddr, net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::IpAddr, net::SocketAddr, sync::Arc, time::Duration, time::Instant};
 
 use axum::{
     body::{Body, Bytes},
@@ -110,6 +110,10 @@ pub fn app_router(app: App) -> Router {
                     },
                 ),
         )
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            metrics_mw,
+        ))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors_mw))
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
@@ -160,6 +164,15 @@ async fn ip_filter_mw(
 ) -> Result<Response, Response> {
     if let Some(ip) = extract_client_ip(&req, &app.cfg.trusted_proxies) {
         if !app.check_ip_allowed(ip).await {
+            app.record_ip_denied();
+            let method = req.method().as_str().to_string();
+            let path = req.uri().path().to_string();
+            app.record_http_request(
+                &method,
+                if path.is_empty() { "/" } else { &path },
+                StatusCode::FORBIDDEN.as_u16(),
+                Duration::from_secs(0),
+            );
             let mut res =
                 (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"}))).into_response();
             apply_common_headers(res.headers_mut());
@@ -168,6 +181,22 @@ async fn ip_filter_mw(
     }
 
     Ok(next.run(req).await)
+}
+
+async fn metrics_mw(
+    State(app): State<App>,
+    req: Request<Body>,
+    next: Next,
+) -> Result<Response, Response> {
+    let method = req.method().as_str().to_string();
+    let path = req.uri().path().to_string();
+    let start = Instant::now();
+    let res = next.run(req).await;
+    let latency = start.elapsed();
+    let status = res.status().as_u16();
+    let path_label = if path.is_empty() { "/" } else { path.as_str() };
+    app.record_http_request(&method, path_label, status, latency);
+    Ok(res)
 }
 
 async fn admin_token_mw(
@@ -198,6 +227,14 @@ async fn admin_token_mw(
 
         if provided != Some(expected) {
             warn!(path = %req.uri(), "admin token rejected");
+            let method = req.method().as_str().to_string();
+            let path = req.uri().path().to_string();
+            app.record_http_request(
+                &method,
+                if path.is_empty() { "/" } else { &path },
+                StatusCode::UNAUTHORIZED.as_u16(),
+                Duration::from_secs(0),
+            );
             let mut res = (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({"error": "unauthorized"})),
@@ -409,6 +446,7 @@ async fn post_event(
         match app.cfg.hmac_key.as_deref() {
             Some(key) => {
                 if verify_hmac(&headers, key, &payload).is_err() {
+                    app.record_hmac_failure();
                     return (
                         StatusCode::UNAUTHORIZED,
                         Json(json!({"error": "unauthorized"})),
@@ -418,6 +456,7 @@ async fn post_event(
             }
             None => {
                 error!("HMAC enabled without key");
+                app.record_hmac_failure();
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"error": "server_error"})),
@@ -752,6 +791,104 @@ mod tests {
             .unwrap();
         let missing = router.oneshot(missing_req).await.unwrap();
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn metrics_capture_http_requests() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.enable_metrics_game = true;
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app.clone());
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/health")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .body(Body::empty())
+            .unwrap();
+
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let metrics = app.gather_metrics().unwrap();
+        assert!(
+            metrics.contains(r#"http_requests_total{method="GET",path="/health",status="200"} 1"#),
+            "http request counter missing:\n{metrics}"
+        );
+        assert!(
+            metrics.contains(
+                r#"http_request_duration_seconds_count{method="GET",path="/health",status="200"} 1"#
+            ),
+            "http request histogram count missing:\n{metrics}"
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_track_ip_denials() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.enable_metrics_game = true;
+        cfg.ip_allow = crate::security::parse_ip_list("10.0.0.0/24").unwrap();
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app.clone());
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/health")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .body(Body::empty())
+            .unwrap();
+
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        let metrics = app.gather_metrics().unwrap();
+        assert!(
+            metrics.contains(r#"ip_denied_total 1"#),
+            "ip_denied_total counter missing:\n{metrics}"
+        );
+        assert!(
+            metrics.contains(r#"http_requests_total{method="GET",path="/health",status="403"} 1"#),
+            "http request counter missing 403 entry:\n{metrics}"
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_track_hmac_failures() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.enable_metrics_game = true;
+        cfg.hmac_enable = true;
+        cfg.hmac_key = Some(b"secret".to_vec());
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app.clone());
+
+        let body = b"{\"msg\":\"123456\"}";
+        let req = Request::builder()
+            .method("POST")
+            .uri("/event")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .header("Content-Type", "application/json")
+            .header("X-Signature", "sha256=deadbeef")
+            .body(Body::from(body.as_slice()))
+            .unwrap();
+
+        let res = router.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        let metrics = app.gather_metrics().unwrap();
+        assert!(
+            metrics.contains(r#"hmac_failures_total 1"#),
+            "hmac_failures_total counter missing:\n{metrics}"
+        );
+        assert!(
+            metrics.contains(r#"http_requests_total{method="POST",path="/event",status="401"} 1"#),
+            "http request counter missing 401 entry:\n{metrics}"
+        );
     }
 
     #[tokio::test]
