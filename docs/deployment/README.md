@@ -80,6 +80,8 @@ The script produces `ultrasafe-<version>.tar.gz` containing:
 
 Extract on the target host and run `bin/ultrasafe-rs` (see systemd example above). No Docker runtime is required.
 
+For hardened release steps (SBOM, checksums, signatures) see `docs/release/README.md`.
+
 ## CI / Build Notes
 
 - Run `./scripts/check.sh` before packaging to verify fmt/clippy/tests.

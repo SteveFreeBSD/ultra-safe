@@ -243,4 +243,14 @@ Use this log to track milestone progress. Update the relevant section at the end
   - `cargo test --features persistence_sqlite` → ✅
 - **Next step**: Refresh docs/API clients against the new spec, then hand off to Milestone 20 planning
 
+### Milestone 20 – Supply Chain & Release Hardening _(In progress)_
+- **Summary**: produce SBOM-aware artifacts, integrate advisory checks, and document signed releases
+- **Work since last update**:
+  - Extended `scripts/check.sh` to run `cargo audit` / `cargo vet` when available
+  - Enhanced `scripts/dist.sh` with optional SBOM extraction (`DIST_SBOM=1`), SHA256 manifests, and GPG signing
+  - Added release runbook (`docs/release/README.md`) and cross-linked deployment docs
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Finalise release notes, publish checksums/signatures alongside the tarball, and tag the release candidate
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

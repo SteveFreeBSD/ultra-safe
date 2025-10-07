@@ -29,4 +29,18 @@ cargo clippy --all-targets --all-features -- -D warnings
 info "Running tests..."
 cargo test --all-targets --all-features -- "$@"
 
+if command -v cargo-audit >/dev/null 2>&1; then
+  info "Running cargo audit..."
+  cargo audit --quiet
+else
+  info "Skipping cargo audit (cargo-audit not installed)"
+fi
+
+if command -v cargo-vet >/dev/null 2>&1 && [ -f "$(pwd)/supply-chain/config.toml" ]; then
+  info "Running cargo vet check..."
+  cargo-vet check
+else
+  info "Skipping cargo vet (tool or config missing)"
+fi
+
 info "All checks passed!"

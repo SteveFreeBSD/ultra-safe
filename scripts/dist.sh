@@ -15,7 +15,19 @@ rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR/bin" "$DIST_DIR/config"
 
 pushd "$RUST_DIR" >/dev/null
-$CARGO_BIN build --release --bin ultrasafe-rs
+USE_SBOM=${DIST_SBOM:-0}
+if [[ "$USE_SBOM" != "0" ]] && command -v cargo-auditable >/dev/null 2>&1; then
+  "$CARGO_BIN" auditable build --release --bin ultrasafe-rs
+  if command -v auditable >/dev/null 2>&1; then
+    auditable extract "$RUST_DIR/$TARGET_DIR/release/ultrasafe-rs" \
+      --format json \
+      --output "$DIST_DIR/sbom-ultrasafe.json"
+  else
+    echo "auditable extractor not found; skipping SBOM extraction" >&2
+  fi
+else
+  $CARGO_BIN build --release --bin ultrasafe-rs
+fi
 popd >/dev/null
 
 cp "$RUST_DIR/$TARGET_DIR/release/ultrasafe-rs" "$DIST_DIR/bin/"
@@ -40,5 +52,25 @@ Contents:
 README
 
 tar -C "$DIST_DIR" -czf "$ARCHIVE" .
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+elif command -v shasum >/dev/null 2>&1; then
+  shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
+else
+  echo "sha256 tooling not found; skipping checksum" >&2
+fi
+
+if [[ "${DIST_SIGN:-0}" != "0" ]] && command -v gpg >/dev/null 2>&1; then
+  SIGN_KEY_ARGS=()
+  if [[ -n "${DIST_SIGN_KEY:-}" ]]; then
+    SIGN_KEY_ARGS+=(--default-key "$DIST_SIGN_KEY")
+  fi
+  gpg --batch --yes --armor --detach-sign "${SIGN_KEY_ARGS[@]}" "$ARCHIVE"
+else
+  if [[ "${DIST_SIGN:-0}" != "0" ]]; then
+    echo "gpg not found; skipping signature" >&2
+  fi
+fi
 
 echo "Created $ARCHIVE"
