@@ -199,6 +199,16 @@ Use this log to track milestone progress. Update the relevant section at the end
 - **Tests**:
   - _(not yet run)_
 - **Next step**: Implement tarball dist script, update deployment/offline docs, and prep runbook changes
+
+### Milestone 16 – Trusted Proxies & Per-IP Limits _(Done)_
+- **Summary**: stop spoofed client IPs and curb noisy neighbours without regressing existing locks
+- **Work since last update**:
+  - Added `ULTRASAFE_TRUSTED_PROXIES` parsing, trusted-hop enforcement in `extract_client_ip`, and coverage for trusted/untrusted headers
+  - Implemented per-IP sliding window limiter with configurable window/threshold, plus unit tests for cross-IP isolation and global lock interaction
+  - Updated configuration docs, sample env profiles, and milestone log; ran the full check script
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+- **Next step**: Draft Milestone 17 (Metrics V2) plan and branch scaffold
 - **Open issues / decisions**: Determine offline crate mirror process for CI integration
 
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

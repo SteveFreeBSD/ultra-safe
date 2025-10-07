@@ -82,9 +82,17 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
 ## Network Controls & Integrity
 
 - `ULTRASAFE_IP_ALLOW` / `ULTRASAFE_IP_BLOCK` accept comma-separated IPs or CIDR ranges; allowlist entries take precedence over block rules.
+- `ULTRASAFE_TRUSTED_PROXIES` enumerates reverse proxy IPs/CIDRs whose `X-Forwarded-For` headers should be trusted. Connections from any other peer use the socket address instead.
 - Call `POST /admin/ip-reload` (admin token required) to reload allow/block lists after updating environment variables.
 - `ULTRASAFE_HMAC_ENABLE=1` enforces `X-Signature: sha256=<hex>` HMAC headers on `/event` payloads. Set `ULTRASAFE_HMAC_KEY` to the shared secret used by clients.
 - All security toggles default to disabled; enable them per environment and document workflows in runbooks.
+
+When running behind load balancers (e.g., AWS ALB, Cloudflare, NGINX), add their published source ranges to `ULTRASAFE_TRUSTED_PROXIES`. This keeps spoofed `X-Forwarded-For` values from untrusted clients from bypassing IP policy decisions.
+
+## Rate Limiting & Lockouts
+
+- `ULTRASAFE_LOCK_WINDOW`, `ULTRASAFE_LOCK_THRESHOLD`, and `ULTRASAFE_LOCK_DURATION` continue to govern the global lock that protects the game board.
+- `ULTRASAFE_PERIP_WINDOW` and `ULTRASAFE_PERIP_THRESHOLD` optionally enforce a per-client sliding window. Set the threshold to `0` (default) to disable; otherwise, the `ULTRASAFE` API responds with the standard locked payload once an individual IP exceeds the configured attempts.
 ## TLS & Admin Access
 
 - Toggle TLS by setting `ULTRASAFE_TLS_ENABLE=1`. Supply `ULTRASAFE_TLS_CERT_PATH` and `ULTRASAFE_TLS_KEY_PATH` for filesystem certificates, or set `ULTRASAFE_TLS_SELF_SIGNED=1` to generate an ephemeral dev certificate.
@@ -113,6 +121,8 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_LOCK_WINDOW` | `5` | Sliding window (seconds) for lockout calculations. |
 | `ULTRASAFE_LOCK_THRESHOLD` | `80` | Number of attempts allowed inside the window. |
 | `ULTRASAFE_LOCK_DURATION` | `10` | Lockout duration in seconds once the threshold is hit. |
+| `ULTRASAFE_PERIP_WINDOW` | `60` | Sliding window (seconds) for the per-IP limiter. |
+| `ULTRASAFE_PERIP_THRESHOLD` | `0` | Attempts allowed per IP within the window (`0` disables). |
 | `ULTRASAFE_TRAPS` | `0000,1234,1111` | Comma-separated list of trap PINs that trigger lockdown feedback. |
 | `ULTRASAFE_ROUND_COOLDOWN` | `5` | Cooldown (seconds) after a win before the next round can start. |
 | `ULTRASAFE_DB_ENABLE` | `false` | Enable SQLite persistence (requires build with `--features persistence_sqlite`). |
@@ -122,6 +132,7 @@ curl -k https://127.0.0.1:8443/stats \
 | `ULTRASAFE_FEATURE_LEADERBOARD` | `false` | Enable the `/leaderboard` API endpoint. |
 | `ULTRASAFE_IP_ALLOW` | *(empty)* | Comma-separated IPs/CIDR ranges allowed to access the server. |
 | `ULTRASAFE_IP_BLOCK` | *(empty)* | Comma-separated IPs/CIDR ranges denied when not explicitly allowed. |
+| `ULTRASAFE_TRUSTED_PROXIES` | *(empty)* | Reverse proxy IPs/CIDRs allowed to supply trusted `X-Forwarded-For` headers. |
 | `ULTRASAFE_HMAC_ENABLE` | `false` | Require HMAC signatures on `/event` payloads. |
 | `ULTRASAFE_HMAC_KEY` | (unset) | Shared secret for HMAC validation. |
 | `ULTRASAFE_GRAPHQL_ENABLE` | `false` | Serve the legacy `/graphql` endpoint (disabled by default). |

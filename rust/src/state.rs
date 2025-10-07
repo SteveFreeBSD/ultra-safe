@@ -40,6 +40,8 @@ pub struct Config {
     pub lock_window: i64,
     pub lock_threshold: usize,
     pub lock_duration: i64,
+    pub per_ip_window: i64,
+    pub per_ip_threshold: usize,
     pub traps_raw: String,
     pub round_cooldown: i64,
 
@@ -70,6 +72,7 @@ pub struct Config {
     pub feature_leaderboard_api: bool,
     pub ip_allow: Vec<IpNet>,
     pub ip_block: Vec<IpNet>,
+    pub trusted_proxies: Vec<IpNet>,
     pub hmac_enable: bool,
     pub hmac_key: Option<Vec<u8>>,
     pub feature_graphql_enable: bool,
@@ -450,6 +453,7 @@ pub struct GameState {
     pub lock_until: i64,
     pub traps: HashSet<String>,
     pub rate_window: VecDeque<i64>,
+    pub per_ip_windows: DashMap<String, VecDeque<i64>>,
     pub leaderboard: HashMap<String, LeaderRec>,
     pub trap_hits: HashMap<String, u64>,
     pub lock_events: u64,
@@ -458,6 +462,29 @@ pub struct GameState {
     pub bayes_space: Option<BayesSpace>,
     pub bayes_rate_window: VecDeque<i64>,
     pub circuit_breaker: CircuitBreaker,
+}
+
+impl GameState {
+    fn register_per_ip_attempt(&self, ip: &str, now: i64, threshold: usize, window: i64) -> bool {
+        if threshold == 0 || window <= 0 {
+            return false;
+        }
+
+        let mut entry = self.per_ip_windows.entry(ip.to_string()).or_default();
+        entry.push_back(now);
+        let cutoff = now - window;
+        while let Some(&ts) = entry.front() {
+            if ts < cutoff {
+                entry.pop_front();
+            } else {
+                break;
+            }
+        }
+        while entry.len() > threshold.saturating_add(1) {
+            entry.pop_front();
+        }
+        entry.len() > threshold
+    }
 }
 
 #[derive(Clone)]
@@ -784,7 +811,9 @@ impl App {
             }
         }
 
-        let locked = st.lock_until > 0 && now < st.lock_until;
+        let per_ip_locked =
+            st.register_per_ip_attempt(&ip, now, self.cfg.per_ip_threshold, self.cfg.per_ip_window);
+        let locked = (st.lock_until > 0 && now < st.lock_until) || per_ip_locked;
 
         let mut response = GuessResponse {
             ok: false,
@@ -1058,6 +1087,8 @@ pub fn baseline_config() -> Config {
         lock_window: 60,
         lock_threshold: 10_000,
         lock_duration: 30,
+        per_ip_window: 60,
+        per_ip_threshold: 0,
         traps_raw: "".to_string(),
         round_cooldown: 1,
         enable_h3: false,
@@ -1082,6 +1113,7 @@ pub fn baseline_config() -> Config {
         feature_leaderboard_api: false,
         ip_allow: Vec::new(),
         ip_block: Vec::new(),
+        trusted_proxies: Vec::new(),
         hmac_enable: false,
         hmac_key: None,
         feature_graphql_enable: true,
@@ -1237,6 +1269,8 @@ mod tests {
             lock_window: 60,
             lock_threshold: 10_000,
             lock_duration: 30,
+            per_ip_window: 60,
+            per_ip_threshold: 0,
             traps_raw: "".to_string(),
             round_cooldown: 1,
             enable_h3: false,
@@ -1261,6 +1295,7 @@ mod tests {
             feature_leaderboard_api: false,
             ip_allow: Vec::new(),
             ip_block: Vec::new(),
+            trusted_proxies: Vec::new(),
             hmac_enable: false,
             hmac_key: None,
             feature_graphql_enable: true,
@@ -1471,6 +1506,139 @@ mod tests {
             )
             .await;
         assert!(resp.locked);
+    }
+
+    #[tokio::test]
+    async fn per_ip_limit_blocks_repeated_attempts() {
+        let mut cfg = baseline_config();
+        cfg.per_ip_threshold = 2;
+        cfg.per_ip_window = 60;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let ip = "203.0.113.10".to_string();
+        for attempt in 0..2 {
+            let resp = app
+                .process_attempt(
+                    ip.clone(),
+                    format!("PIN 00000{attempt}"),
+                    "POST",
+                    None,
+                    "HTTP/1.1",
+                    None,
+                )
+                .await;
+            assert!(
+                !resp.locked,
+                "attempt {attempt} unexpectedly locked: {resp:?}"
+            );
+        }
+
+        let resp = app
+            .process_attempt(
+                ip.clone(),
+                "PIN 000002".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+        assert!(
+            resp.locked,
+            "per-IP limiter did not trigger on third attempt"
+        );
+    }
+
+    #[tokio::test]
+    async fn per_ip_limit_isolated_across_clients() {
+        let mut cfg = baseline_config();
+        cfg.per_ip_threshold = 1;
+        cfg.per_ip_window = 60;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let ip_a = "198.51.100.1".to_string();
+        let ip_b = "198.51.100.2".to_string();
+
+        let first = app
+            .process_attempt(
+                ip_a.clone(),
+                "PIN 000000".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+        assert!(!first.locked);
+
+        let second = app
+            .process_attempt(
+                ip_a.clone(),
+                "PIN 000001".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+        assert!(second.locked, "second attempt from same IP should lock");
+
+        let other = app
+            .process_attempt(
+                ip_b.clone(),
+                "PIN 000000".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+        assert!(
+            !other.locked,
+            "per-IP limiter incorrectly affected different client"
+        );
+    }
+
+    #[tokio::test]
+    async fn global_lock_remains_effective_with_per_ip_limiter() {
+        let mut cfg = baseline_config();
+        cfg.lock_threshold = 3;
+        cfg.lock_duration = 10;
+        cfg.per_ip_threshold = 0;
+        let app = App::new(cfg);
+        app.start_round().await;
+
+        let ip = "203.0.113.42".to_string();
+        for idx in 0..2 {
+            let resp = app
+                .process_attempt(
+                    ip.clone(),
+                    format!("PIN 00000{idx}"),
+                    "POST",
+                    None,
+                    "HTTP/1.1",
+                    None,
+                )
+                .await;
+            assert!(
+                !resp.locked,
+                "global lock tripped too early on attempt {idx}: {resp:?}"
+            );
+        }
+
+        let resp = app
+            .process_attempt(
+                ip.clone(),
+                "PIN 000002".to_string(),
+                "POST",
+                None,
+                "HTTP/1.1",
+                None,
+            )
+            .await;
+        assert!(resp.locked, "global lock was not enforced");
     }
 
     #[cfg(feature = "persistence_sqlite")]

@@ -247,6 +247,10 @@ fn build_config(test_mode: bool) -> Result<Config> {
         Ok(raw) if !raw.trim().is_empty() => parse_ip_list(&raw)?,
         _ => Vec::new(),
     };
+    let trusted_proxies = match env::var("ULTRASAFE_TRUSTED_PROXIES") {
+        Ok(raw) if !raw.trim().is_empty() => parse_ip_list(&raw)?,
+        _ => Vec::new(),
+    };
 
     let mut cfg = Config {
         host: env::var("ULTRASAFE_HOST").unwrap_or_else(|_| "127.0.0.1".to_string()),
@@ -259,6 +263,8 @@ fn build_config(test_mode: bool) -> Result<Config> {
         lock_window: parse_env("ULTRASAFE_LOCK_WINDOW", 5)?,
         lock_threshold: parse_env("ULTRASAFE_LOCK_THRESHOLD", 80)?,
         lock_duration: parse_env("ULTRASAFE_LOCK_DURATION", 10)?,
+        per_ip_window: parse_env("ULTRASAFE_PERIP_WINDOW", 60)?,
+        per_ip_threshold: parse_env("ULTRASAFE_PERIP_THRESHOLD", 0)?,
         traps_raw: env::var("ULTRASAFE_TRAPS").unwrap_or_else(|_| "0000,1234,1111".to_string()),
         round_cooldown: parse_env("ULTRASAFE_ROUND_COOLDOWN", 5)?,
         enable_h3: parse_bool("ULTRASAFE_ENABLE_H3"),
@@ -289,6 +295,7 @@ fn build_config(test_mode: bool) -> Result<Config> {
         feature_leaderboard_api: parse_bool("ULTRASAFE_FEATURE_LEADERBOARD"),
         ip_allow,
         ip_block,
+        trusted_proxies,
         hmac_enable: parse_bool("ULTRASAFE_HMAC_ENABLE"),
         hmac_key: env::var("ULTRASAFE_HMAC_KEY")
             .ok()
@@ -377,6 +384,12 @@ fn validate_config(mut cfg: Config) -> Result<Config> {
     }
     if cfg.lock_duration == 0 {
         bail!("lock duration must be > 0");
+    }
+    if cfg.per_ip_threshold > 0 && cfg.per_ip_window <= 0 {
+        bail!("ULTRASAFE_PERIP_WINDOW must be > 0 when ULTRASAFE_PERIP_THRESHOLD is set");
+    }
+    if cfg.per_ip_threshold == 0 && cfg.per_ip_window < 0 {
+        bail!("ULTRASAFE_PERIP_WINDOW cannot be negative");
     }
     if cfg.enable_bayes_endpoint && cfg.bayes_token.as_deref().unwrap_or("").is_empty() {
         bail!("ULTRASAFE_BAYES_TOKEN must be set when bayes endpoint is enabled");

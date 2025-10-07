@@ -1,5 +1,5 @@
 //! Axum HTTP server: routes, SSE, GraphQL, CORS
-use std::{net::IpAddr, net::SocketAddr, time::Duration};
+use std::{net::IpAddr, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     body::{Body, Bytes},
@@ -16,6 +16,7 @@ use axum::{
 use futures::{Stream, StreamExt};
 use hex::decode;
 use hmac::{Hmac, Mac};
+use ipnet::IpNet;
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use serde_json::json;
@@ -51,6 +52,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub fn app_router(app: App) -> Router {
     let ws_path = app.cfg.ws_path.clone();
+    let trace_trusted = Arc::new(app.cfg.trusted_proxies.clone());
     let admin_routes = Router::new()
         .route("/stats", get(stats))
         .route("/reset", get(reset))
@@ -73,22 +75,25 @@ pub fn app_router(app: App) -> Router {
         .route("/*path", any(options_preflight))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|request: &Request<_>| {
-                    let request_id = Uuid::new_v4();
-                    let method = request.method().clone();
-                    let path = request.uri().path().to_string();
-                    let remote = extract_client_ip(request)
-                        .map(|ip| ip.to_string())
-                        .unwrap_or_else(|| "<unknown>".to_string());
-                    tracing::info_span!(
-                        "http.request",
-                        request_id = %request_id,
-                        method = %method,
-                        path = %path,
-                        remote_ip = %remote,
-                        status = tracing::field::Empty,
-                        latency_ms = tracing::field::Empty
-                    )
+                .make_span_with({
+                    let trace_trusted = Arc::clone(&trace_trusted);
+                    move |request: &Request<_>| {
+                        let request_id = Uuid::new_v4();
+                        let method = request.method().clone();
+                        let path = request.uri().path().to_string();
+                        let remote = extract_client_ip(request, trace_trusted.as_ref())
+                            .map(|ip| ip.to_string())
+                            .unwrap_or_else(|| "<unknown>".to_string());
+                        tracing::info_span!(
+                            "http.request",
+                            request_id = %request_id,
+                            method = %method,
+                            path = %path,
+                            remote_ip = %remote,
+                            status = tracing::field::Empty,
+                            latency_ms = tracing::field::Empty
+                        )
+                    }
                 })
                 .on_response(
                     |response: &Response<_>, latency: Duration, span: &tracing::Span| {
@@ -153,7 +158,7 @@ async fn ip_filter_mw(
     req: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    if let Some(ip) = extract_client_ip(&req) {
+    if let Some(ip) = extract_client_ip(&req, &app.cfg.trusted_proxies) {
         if !app.check_ip_allowed(ip).await {
             let mut res =
                 (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"}))).into_response();
@@ -252,19 +257,27 @@ async fn options_preflight() -> Response {
     res
 }
 
-fn extract_client_ip(req: &Request<Body>) -> Option<IpAddr> {
-    if let Some(connect) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        return Some(connect.0.ip());
-    }
-    if let Some(header) = req.headers().get("x-forwarded-for") {
-        if let Ok(value) = header.to_str() {
-            if let Some(first) = value.split(',').next() {
-                if let Ok(ip) = first.trim().parse::<IpAddr>() {
-                    return Some(ip);
+fn extract_client_ip(req: &Request<Body>, trusted_proxies: &[IpNet]) -> Option<IpAddr> {
+    let peer_ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect| connect.0.ip());
+
+    if let Some(peer) = peer_ip {
+        if !trusted_proxies.is_empty() && trusted_proxies.iter().any(|net| net.contains(&peer)) {
+            if let Some(header) = req.headers().get("x-forwarded-for") {
+                if let Ok(value) = header.to_str() {
+                    if let Some(first) = value.split(',').next() {
+                        if let Ok(ip) = first.trim().parse::<IpAddr>() {
+                            return Some(ip);
+                        }
+                    }
                 }
             }
         }
+        return Some(peer);
     }
+
     None
 }
 
@@ -815,5 +828,41 @@ mod tests {
 
         std::env::remove_var("ULTRASAFE_IP_ALLOW");
         std::env::remove_var("ULTRASAFE_IP_BLOCK");
+    }
+
+    #[test]
+    fn extract_client_ip_uses_forwarded_when_proxy_trusted() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.trusted_proxies = crate::security::parse_ip_list("127.0.0.1").unwrap();
+        let app = App::new(cfg);
+
+        let req = Request::builder()
+            .uri("/health")
+            .extension(app.clone())
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 15000))))
+            .header("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+
+        let extracted = extract_client_ip(&req, &app.cfg.trusted_proxies).unwrap();
+        assert_eq!(extracted, IpAddr::from([203, 0, 113, 10]));
+    }
+
+    #[test]
+    fn extract_client_ip_falls_back_to_socket_when_proxy_untrusted() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.trusted_proxies = crate::security::parse_ip_list("192.168.1.0/24").unwrap();
+        let app = App::new(cfg);
+
+        let req = Request::builder()
+            .uri("/health")
+            .extension(app.clone())
+            .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 15000))))
+            .header("X-Forwarded-For", "198.51.100.7")
+            .body(Body::empty())
+            .unwrap();
+
+        let extracted = extract_client_ip(&req, &app.cfg.trusted_proxies).unwrap();
+        assert_eq!(extracted, IpAddr::from([10, 0, 0, 1]));
     }
 }
