@@ -1,7 +1,7 @@
 UltraSafe (Rust)
 ================
 
-A Rust implementation of the UltraSafe server that mirrors the existing Python server’s routes, SSE, WebSocket, GraphQL, and in‑memory game logic so the React client works unchanged.
+A Rust implementation of the UltraSafe server that mirrors the existing Python server’s routes, SSE, WebSocket, and in‑memory game logic so the React client works unchanged. Legacy GraphQL support is available behind an optional cargo feature.
 
 Build
 -----
@@ -10,8 +10,8 @@ cd rust
 cargo build --release
 ```
 
-Run (HTTP/1.1 + SSE + WS + GraphQL)
------------------------------------
+Run (HTTP/1.1 + SSE + WS)
+------------------------
 ```
 # Defaults: host 127.0.0.1, port 8088, ws path /ws
 ULTRASAFE_HOST=127.0.0.1 ULTRASAFE_PORT=8088 cargo run
@@ -22,13 +22,9 @@ ULTRASAFE_HOST=127.0.0.1 ULTRASAFE_PORT=8088 cargo run
 - Stats: `curl -s http://127.0.0.1:8088/stats | jq`
 - HTTP attempt: `curl -i -X POST http://127.0.0.1:8088/attack -H 'Content-Type: application/json' -d '{"msg":"0000"}'`
 - WS attempt: `wscat -c ws://127.0.0.1:8088/ws` then send `{"msg":"001337"}`
-- GraphQL attempt:
+- OpenAPI: `curl -s http://127.0.0.1:8088/openapi.json | jq '.info'`
 
-```
-curl -s -X POST http://127.0.0.1:8088/graphql \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"mutation { crack(pin:\"001337\") { ok round cracked locked } }"}'
-```
+> Need GraphQL? Rebuild with `cargo run --features graphql -- ULTRASAFE_GRAPHQL_ENABLE=1 ...` and hit `/graphql` as before.
 
 Optional HTTP/3 (QUIC)
 ----------------------
@@ -65,7 +61,7 @@ Environment
 
 Behavior
 --------
-- Routes: /health, /sse, /event, /attack, /stats, /reset, /graphql, /ws
+- Routes: /health, /sse, /event, /attack, /stats, /reset, /openapi.json, /metrics, /ws (add `/graphql` when built with `--features graphql`)
 - SSE frames match the Python shapes: `hello`, `stats`, `message` (type:attack), `lockdown`, `trap`, `win`, `round`.
 - Ingest: normalizes digits to `PIN NNNN`, enforces traps and lock‑down, updates counters, log, top lists and leaderboard.
 - Leaderboard: per‑IP wins, best attempts to crack, last win ts; /stats exposes top 10.
@@ -74,4 +70,3 @@ Behavior
 Compatibility
 -------------
 The React client should work unchanged against this server. Keep the Python server as a reference; this Rust server keeps the same SSE cadence and JSON shapes.
-

@@ -232,4 +232,15 @@ Use this log to track milestone progress. Update the relevant section at the end
   - `cargo test --features persistence_sqlite` → ✅
 - **Next step**: Finalise Milestone 18 documentation, run a persistence-enabled smoke, and prep Milestone 19 branch once changes land
 
+### Milestone 19 – API + Contract Clarity _(In progress)_
+- **Summary**: surface a formal contract, tighten error shapes, and keep GraphQL opt-in
+- **Work since last update**:
+  - Added `/openapi.json` (spec in `docs/api/openapi.json`) covering `/event`, `/attack`, `/stats`, `/metrics`, and `/health`
+  - Normalised JSON errors to `{ "error": { "code", "message" } }` with a shared helper and updated docs/tests
+  - Moved GraphQL behind a cargo feature (default-off) while keeping runtime toggle for builds that opt-in
+- **Tests**:
+  - `./scripts/check.sh` → ✅
+  - `cargo test --features persistence_sqlite` → ✅
+- **Next step**: Refresh docs/API clients against the new spec, then hand off to Milestone 20 planning
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.

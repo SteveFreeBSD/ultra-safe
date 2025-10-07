@@ -1,0 +1,273 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "UltraSafe HTTP API",
+    "version": "1.0.0",
+    "description": "Core JSON/Prometheus API for the UltraSafe guessing service."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8088",
+      "description": "Local development"
+    }
+  ],
+  "paths": {
+    "/event": {
+      "post": {
+        "summary": "Submit a guess attempt",
+        "operationId": "submitGuess",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuessAttempt"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Guess processed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/attack": {
+      "post": {
+        "summary": "Submit a guess attempt (legacy alias)",
+        "operationId": "submitGuessAlias",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuessAttempt"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Guess processed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuessResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "Fetch current game statistics",
+        "operationId": "getStats",
+        "responses": {
+          "200": {
+            "description": "Current stats snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatsResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Prometheus metrics",
+        "operationId": "getMetrics",
+        "responses": {
+          "200": {
+            "description": "Prometheus exposition format",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Service health probe",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Service is reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "GuessAttempt": {
+        "type": "object",
+        "properties": {
+          "msg": {
+            "type": "string",
+            "description": "Guess payload (4-6 digits)"
+          },
+          "ip": {
+            "type": "string",
+            "description": "Override client IP (optional, validated server-side)"
+          }
+        },
+        "required": [
+          "msg"
+        ],
+        "additionalProperties": false
+      },
+      "GuessResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "msg": {
+            "type": "string"
+          },
+          "round": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cracked": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "too_low": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "too_high": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "bulls": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "cows": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          }
+        },
+        "required": [
+          "ok",
+          "msg",
+          "round",
+          "cracked",
+          "locked"
+        ],
+        "additionalProperties": false
+      },
+      "StatsResponse": {
+        "type": "object",
+        "description": "Aggregated statistics about the active round and recent attempts.",
+        "properties": {},
+        "additionalProperties": true
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Standard error envelope",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      }
+    }
+  }
+}

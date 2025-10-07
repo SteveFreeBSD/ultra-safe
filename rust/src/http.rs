@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::state::{now_ts, App, BayesSnapshot, LeaderRec, SseFrame};
 use regex::Regex;
 
+#[cfg(feature = "graphql")]
 static GRAPHQL_REGEX: Lazy<Option<Regex>> =
     Lazy::new(
         || match Regex::new(r#"crack\s*\(\s*pin\s*:\s*"([0-9]{1,8})"\s*\)"#) {
@@ -49,6 +50,28 @@ static GUESS_PAYLOAD_REGEX: Lazy<Option<Regex>> = Lazy::new(|| match Regex::new(
 });
 
 type HmacSha256 = Hmac<Sha256>;
+
+const OPENAPI_SPEC: &str = include_str!("../../docs/api/openapi.json");
+
+#[derive(Serialize)]
+struct ApiError {
+    error: ApiErrorBody,
+}
+
+#[derive(Serialize)]
+struct ApiErrorBody {
+    code: &'static str,
+    message: &'static str,
+}
+
+fn error_response(status: StatusCode, code: &'static str, message: &'static str) -> Response {
+    let payload = Json(ApiError {
+        error: ApiErrorBody { code, message },
+    });
+    let mut res = (status, payload).into_response();
+    apply_common_headers(res.headers_mut());
+    res
+}
 
 pub fn app_router(app: App) -> Router {
     let ws_path = app.cfg.ws_path.clone();
@@ -71,6 +94,7 @@ pub fn app_router(app: App) -> Router {
         .route("/event", post(post_event))
         .route("/attack", post(post_event))
         .route("/bayes-update", post(bayes_update))
+        .route("/openapi.json", get(openapi_spec))
         .route(&ws_path, get(crate::ws::ws_upgrade))
         .route("/*path", any(options_preflight))
         .layer(
@@ -121,9 +145,19 @@ pub fn app_router(app: App) -> Router {
         ))
         .layer(DefaultBodyLimit::max(1024));
 
-    if app.cfg.feature_graphql_enable {
-        router = router.route("/graphql", post(graphql));
-    } else {
+    #[cfg(feature = "graphql")]
+    {
+        if app.cfg.feature_graphql_enable {
+            router = router.route("/graphql", post(graphql));
+        } else {
+            router = router.route("/graphql", post(graphql_disabled));
+        }
+    }
+    #[cfg(not(feature = "graphql"))]
+    {
+        if app.cfg.feature_graphql_enable {
+            warn!("GraphQL requested via ULTRASAFE_GRAPHQL_ENABLE, but binary was built without the graphql feature");
+        }
         router = router.route("/graphql", post(graphql_disabled));
     }
 
@@ -173,9 +207,11 @@ async fn ip_filter_mw(
                 StatusCode::FORBIDDEN.as_u16(),
                 Duration::from_secs(0),
             );
-            let mut res =
-                (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"}))).into_response();
-            apply_common_headers(res.headers_mut());
+            let res = error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "IP is not permitted to access this resource",
+            );
             return Err(res);
         }
     }
@@ -235,16 +271,15 @@ async fn admin_token_mw(
                 StatusCode::UNAUTHORIZED.as_u16(),
                 Duration::from_secs(0),
             );
-            let mut res = (
+            let mut res = error_response(
                 StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "unauthorized"})),
-            )
-                .into_response();
+                "unauthorized",
+                "Valid admin token required",
+            );
             res.headers_mut().insert(
                 header::WWW_AUTHENTICATE,
                 HeaderValue::from_static("Bearer realm=\"UltraSafe\""),
             );
-            apply_common_headers(res.headers_mut());
             return Err(res);
         }
     }
@@ -343,9 +378,10 @@ async fn stats(State(app): State<App>) -> impl IntoResponse {
 
 async fn leaderboard(State(app): State<App>) -> impl IntoResponse {
     if !app.cfg.feature_leaderboard_api {
-        return (
+        return error_response(
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "leaderboard_disabled"})),
+            "leaderboard_disabled",
+            "Leaderboard API is disabled",
         );
     }
 
@@ -378,6 +414,7 @@ async fn leaderboard(State(app): State<App>) -> impl IntoResponse {
                 .collect::<Vec<_>>()
         })),
     )
+        .into_response()
 }
 
 async fn rotate_round(State(app): State<App>) -> impl IntoResponse {
@@ -396,11 +433,11 @@ async fn ip_reload(State(app): State<App>) -> impl IntoResponse {
         .into_response(),
         Err(err) => {
             error!(?err, "failed to reload ip policy");
-            (
+            error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "ip_reload_failed"})),
+                "ip_reload_failed",
+                "Failed to reload IP policy",
             )
-                .into_response()
         }
     }
 }
@@ -447,21 +484,21 @@ async fn post_event(
             Some(key) => {
                 if verify_hmac(&headers, key, &payload).is_err() {
                     app.record_hmac_failure();
-                    return (
+                    return error_response(
                         StatusCode::UNAUTHORIZED,
-                        Json(json!({"error": "unauthorized"})),
-                    )
-                        .into_response();
+                        "unauthorized",
+                        "Invalid or missing HMAC signature",
+                    );
                 }
             }
             None => {
                 error!("HMAC enabled without key");
                 app.record_hmac_failure();
-                return (
+                return error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": "server_error"})),
-                )
-                    .into_response();
+                    "server_error",
+                    "Server-side HMAC configuration error",
+                );
             }
         }
     }
@@ -470,22 +507,22 @@ async fn post_event(
         Ok(val) => val,
         Err(err) => {
             warn!(?err, "invalid event payload json");
-            return (
+            return error_response(
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "bad_request"})),
-            )
-                .into_response();
+                "bad_request",
+                "Request body must be valid JSON",
+            );
         }
     };
 
     if let Some(re) = &*GUESS_PAYLOAD_REGEX {
         if !re.is_match(&body.msg) {
             warn!(guess = %body.msg, "invalid guess payload");
-            return (
+            return error_response(
                 StatusCode::BAD_REQUEST,
-                Json(json!({"error": "bad_request"})),
-            )
-                .into_response();
+                "bad_request",
+                "Guess payload must be numeric (4-6 digits)",
+            );
         }
     }
 
@@ -502,6 +539,7 @@ async fn post_event(
     (StatusCode::OK, Json(outcome)).into_response()
 }
 
+#[cfg(feature = "graphql")]
 async fn graphql(
     State(app): State<App>,
     headers: HeaderMap,
@@ -542,26 +580,29 @@ async fn graphql(
 }
 
 async fn graphql_disabled() -> impl IntoResponse {
-    (
+    error_response(
         StatusCode::NOT_FOUND,
-        Json(json!({"error": "graphql_disabled"})),
+        "graphql_disabled",
+        "GraphQL API is disabled",
     )
 }
 
 async fn bayes_update(State(app): State<App>, headers: HeaderMap) -> impl IntoResponse {
     if !app.cfg.enable_bayes_endpoint {
-        return (
+        return error_response(
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "bayes_disabled"})),
+            "bayes_disabled",
+            "Bayes endpoint is disabled",
         );
     }
 
     let expected = match app.cfg.bayes_token.as_deref() {
         Some(token) if !token.is_empty() => token,
         _ => {
-            return (
+            return error_response(
                 StatusCode::FORBIDDEN,
-                Json(json!({"error": "bayes_token_missing"})),
+                "bayes_token_missing",
+                "Bayes token is not configured",
             )
         }
     };
@@ -572,26 +613,29 @@ async fn bayes_update(State(app): State<App>, headers: HeaderMap) -> impl IntoRe
         .unwrap_or("");
     let provided = auth_header.strip_prefix("Bearer ").unwrap_or(auth_header);
     if provided != expected {
-        return (
+        return error_response(
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "unauthorized"})),
+            "unauthorized",
+            "Bayes token invalid",
         );
     }
 
     let now = now_ts();
     if !app.consume_bayes_quota(now).await {
-        return (
+        return error_response(
             StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({"error": "rate_limited"})),
+            "rate_limited",
+            "Bayes quota exceeded",
         );
     }
 
     let snapshot = match app.bayes_snapshot().await {
         Some(s) => s,
         None => {
-            return (
+            return error_response(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "unavailable"})),
+                "unavailable",
+                "No Bayes snapshot available",
             )
         }
     };
@@ -614,16 +658,26 @@ async fn bayes_update(State(app): State<App>, headers: HeaderMap) -> impl IntoRe
         "last_update_ts": last_update_ts,
         "ts": now,
     });
-    (StatusCode::OK, Json(response))
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+async fn openapi_spec() -> Response {
+    let mut res = Response::new(axum::body::Body::from(OPENAPI_SPEC));
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    apply_common_headers(res.headers_mut());
+    res
 }
 
 async fn metrics(State(app): State<App>) -> Response {
     if !app.cfg.enable_metrics_game {
-        return (
+        return error_response(
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "metrics_disabled"})),
-        )
-            .into_response();
+            "metrics_disabled",
+            "Metrics endpoint is disabled",
+        );
     }
 
     match app.gather_metrics() {
@@ -633,13 +687,14 @@ async fn metrics(State(app): State<App>) -> Response {
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
             );
+            apply_common_headers(response.headers_mut());
             response
         }
-        None => (
+        None => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "metrics_unavailable"})),
-        )
-            .into_response(),
+            "metrics_unavailable",
+            "Metrics data is not currently available",
+        ),
     }
 }
 
@@ -725,6 +780,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    #[cfg(feature = "graphql")]
     async fn graphql_respects_feature_toggle() {
         let mut cfg = crate::state::baseline_config();
         cfg.feature_graphql_enable = false;
@@ -888,6 +944,39 @@ mod tests {
         assert!(
             metrics.contains(r#"http_requests_total{method="POST",path="/event",status="401"} 1"#),
             "http request counter missing 401 entry:\n{metrics}"
+        );
+    }
+
+    #[tokio::test]
+    async fn openapi_route_returns_spec() {
+        let mut cfg = crate::state::baseline_config();
+        cfg.admin_token = Some("admin".to_string());
+        let app = App::new(cfg);
+        app.start_round().await;
+        let router = app_router(app);
+
+        let req = Request::builder()
+            .method("GET")
+            .uri("/openapi.json")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8088))))
+            .body(Body::empty())
+            .unwrap();
+
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let content_type = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(content_type.starts_with("application/json"));
+
+        let body = to_bytes(res.into_body(), 128 * 1024).await.unwrap();
+        let spec: Value = serde_json::from_slice(&body).expect("valid openapi json");
+        assert!(spec["paths"]["/event"]["post"].is_object());
+        assert_eq!(
+            spec["components"]["schemas"]["GuessResponse"]["type"],
+            "object"
         );
     }
 

@@ -7,6 +7,7 @@ edition = "2021"
 # Enable HTTP/3 server based on quinn+h3
 h3 = ["dep:quinn", "dep:h3", "dep:h3-quinn"]
 persistence_sqlite = ["dep:rusqlite", "dep:csv"]
+graphql = []
 
 [dependencies]
 tokio = { version = "1.39", features = ["rt-multi-thread", "macros", "time", "signal"] }

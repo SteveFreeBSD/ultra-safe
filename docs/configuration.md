@@ -85,12 +85,13 @@ Any file ending in `.env` will be picked up by the loader when referenced via `U
   - `ultrasafe_http_requests_total{method,path,status}` and `ultrasafe_http_request_duration_seconds_bucket{…}` power request rate and latency dashboards (see `docs/observability/dashboards/ultrasafe-metrics.json`).
   - `ultrasafe_lock_events_total{kind="global|per_ip"}`, `ultrasafe_ip_denied_total`, and `ultrasafe_hmac_failures_total` track defensive actions.
 - Suggested SLO guardrails: keep `histogram_quantile(0.95, rate(ultrasafe_http_request_duration_seconds_bucket[5m])) < 0.25` seconds and `histogram_quantile(0.99, ...) < 1` second, while error responses (`status="4xx"`/`"5xx"`) stay below 0.1% of the overall request rate.
+- `GET /openapi.json` returns the OpenAPI contract for the JSON and metrics endpoints.
 
 ## Feature Toggles
 
 - `ULTRASAFE_FEATURE_EXTENDED_STATS=1` adds trap analytics (hit counts and lock events) to `/stats`.
 - `ULTRASAFE_FEATURE_LEADERBOARD=1` exposes `GET /leaderboard` for an at-a-glance win table.
-- `ULTRASAFE_FEATURE_GRAPHQL=1` (set via `ULTRASAFE_GRAPHQL_ENABLE`) enables the legacy `/graphql` endpoint; disabled by default for security.
+- `ULTRASAFE_FEATURE_GRAPHQL=1` (set via `ULTRASAFE_GRAPHQL_ENABLE`) enables the legacy `/graphql` endpoint when the binary is built with `--features graphql`; disabled by default.
 
 ## Network Controls & Integrity
 
