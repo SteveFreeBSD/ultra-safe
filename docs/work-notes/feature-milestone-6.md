@@ -5,7 +5,7 @@
 
 ## Todo (next actions)
 - [x] Create multi-stage Dockerfile to build and run the Rust server
-- [x] Add CI/build script entry (placeholder) to document test/build command
+- [x] Add CI/build script entry to document test/build command
 - [x] Document deployment instructions (Docker/systemd) in docs
 
 ## Findings / Decisions

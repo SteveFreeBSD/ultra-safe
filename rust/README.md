@@ -1,7 +1,7 @@
 UltraSafe (Rust)
 ================
 
-A Rust implementation of the UltraSafe server that mirrors the existing Python server’s routes, SSE, WebSocket, and in‑memory game logic so the React client works unchanged. Legacy GraphQL support is available behind an optional cargo feature.
+A Rust implementation of the UltraSafe server. It exposes the documented HTTP routes plus SSE and WebSocket interfaces. Optional GraphQL support is available behind a cargo feature.
 
 Build
 -----
@@ -37,7 +37,7 @@ cargo run --features h3 -- \
   ULTRASAFE_ENABLE_H3=true ULTRASAFE_H3_HOST=127.0.0.1 ULTRASAFE_H3_PORT=8443
 ```
 
-Then point the web dev server at `https://127.0.0.1:8443` (the browser may prompt to allow the self‑signed cert).
+Then point your client at `https://127.0.0.1:8443` (the browser may prompt to allow the self‑signed cert).
 
 Notes:
 - This demo H3 server includes minimal handlers. SSE over H3 is non‑trivial; HTTP/1.x remains the primary dev path.
@@ -62,11 +62,11 @@ Environment
 Behavior
 --------
 - Routes: /health, /sse, /event, /attack, /stats, /reset, /openapi.json, /metrics, /ws (add `/graphql` when built with `--features graphql`)
-- SSE frames match the Python shapes: `hello`, `stats`, `message` (type:attack), `lockdown`, `trap`, `win`, `round`.
+- SSE frames match the documented shapes: `hello`, `stats`, `message` (type:attack), `lockdown`, `trap`, `win`, `round`.
 - Ingest: normalizes digits to `PIN NNNN`, enforces traps and lock‑down, updates counters, log, top lists and leaderboard.
 - Leaderboard: per‑IP wins, best attempts to crack, last win ts; /stats exposes top 10.
 - Reset: `GET /reset` starts a fresh round; `GET /reset?full=1` fully wipes state and starts a new round.
 
 Compatibility
 -------------
-The React client should work unchanged against this server. Keep the Python server as a reference; this Rust server keeps the same SSE cadence and JSON shapes.
+Matches the published API shapes and SSE cadence; any external client targeting these endpoints should work. No web client is included in this repository.

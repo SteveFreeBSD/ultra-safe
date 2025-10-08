@@ -1,5 +1,5 @@
 //! UltraSafe server (Rust) — HTTP/1.1/2 + WS (axum), optional HTTP/3 over QUIC.
-//! Keeps JSON shapes and SSE frames compatible with the existing React client.
+//! Keeps JSON shapes and SSE frames compatible with the published API.
 
 mod h3;
 mod http;

@@ -1,14 +1,15 @@
 # UltraSafe — Local Hacking Mini‑Game
 
-This repository contains a local hacking mini-game with a server and a web client. The server is available in both Python (legacy) and Rust.
+This repository contains the UltraSafe server, supporting scripts, and documentation. The current implementation is Rust.
 
-### Implementations
+### What's Here
 
-- **Rust Server**: A modern, high-performance implementation in `rust/`. This is the focus of current development.
-- **Python Server**: The original implementation in `server/`, using only the standard library.
-- **Web Client**: A React-based UI in `web/`.
+- **Rust Server**: Modern, high‑performance implementation in `rust/` (current focus).
+- **Docs**: References, configuration, and runbooks under `docs/`.
+- **Scripts**: Developer utilities and a synthetic client under `scripts/`.
+- **Packaging**: `Dockerfile`, distribution scripts, and sample envs under `config/`.
 
-For instructions on running the Rust server and its features, see the Rust README.
+For instructions on running the Rust server and its features, see `rust/README.md`.
 
 ## Documentation & Workflow
 
