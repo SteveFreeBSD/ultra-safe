@@ -1,0 +1,73 @@
+{
+  "title": "UltraSafe Metrics",
+  "panels": [
+    {
+      "type": "graph",
+      "title": "HTTP Request Rate",
+      "targets": [
+        {
+          "expr": "sum(rate(ultrasafe_http_requests_total[1m]))",
+          "legendFormat": "all"
+        },
+        {
+          "expr": "sum by (status)(rate(ultrasafe_http_requests_total[1m]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "HTTP Request Latency (p95/p99)",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(ultrasafe_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le)(rate(ultrasafe_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Lock Events",
+      "targets": [
+        {
+          "expr": "sum by (kind)(rate(ultrasafe_lock_events_total[5m]))",
+          "legendFormat": "{{kind}}"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "IP Denials",
+      "targets": [
+        {
+          "expr": "sum(rate(ultrasafe_ip_denied_total[5m]))",
+          "legendFormat": "denied"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "HMAC Failures",
+      "targets": [
+        {
+          "expr": "sum(rate(ultrasafe_hmac_failures_total[5m]))",
+          "legendFormat": "failures"
+        }
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Guesses per Minute",
+      "targets": [
+        {
+          "expr": "sum(rate(ultrasafe_guesses_total[1m]))",
+          "legendFormat": "guesses/min"
+        }
+      ]
+    }
+  ]
+}
