@@ -76,6 +76,16 @@ This runs formatting, Clippy, and the full test suite. Add targeted benches or p
 - Ensure commits are clean and focused. Rebase/squash as needed before requesting review.
 - At least one maintainer review is required; CI must be green before merging.
 - Address reviewer feedback promptly and courteously.
+- Pull requests automatically receive the `needs-review` label. Maintain the label lifecycle:
+  - Leave `needs-review` in place until a maintainer has approved the change.
+  - Maintainers may add `automerge` after approval and passing checks to indicate the change is ready to merge once requirements are satisfied.
+
+## Review expectations & SLAs
+
+- **Response time**: reviewers aim to respond within **2 business days**. If no response arrives, ping the assigned reviewer or reassign to another maintainer listed in CODEOWNERS.
+- **Blocking feedback**: highlight blocking items explicitly (e.g., “Blocking: ...”) and provide actionable guidance.
+- **Follow-up commits**: push updates to the same branch; the workflow configuration dismisses stale approvals so reviewers re-confirm changes.
+- **Escalations**: for urgent fixes, follow the emergency process defined in `docs/runbooks/branch-protection.md` and record decisions in work notes.
 
 ## Release contributions
 

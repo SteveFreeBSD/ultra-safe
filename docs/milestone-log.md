@@ -253,4 +253,43 @@ Use this log to track milestone progress. Update the relevant section at the end
   - `./scripts/check.sh` → ✅
 - **Next step**: Finalise release notes, publish checksums/signatures alongside the tarball, and tag the release candidate
 
+### Milestone 21 – Branch Governance & Compliance _(In progress)_
+- **Summary**: enforce branch protections, document emergency procedures, and formalise review expectations.
+- **Work since last update**:
+  - Added branch governance runbook covering protection settings, labels, and emergency hotfix steps (`docs/runbooks/branch-protection.md`).
+  - Updated CONTRIBUTING with review SLAs and label lifecycle guidance.
+  - Created PR label automation workflow (`.github/workflows/pr-labels.yml`) to apply `needs-review` on new pull requests and ensure labels exist.
+- **Tests**:
+  - _(workflow will run on next pull request)_
+- **Next step**: Capture actual GitHub branch protection settings in work notes and confirm admins align with the runbook.
+- **Open issues / decisions**: Identify secondary maintainer for emergency approvals.
+
+### Milestone 22 – Coverage & Quality Signals _(Not started)_
+- **Summary**: surface coverage metrics and quality gates to maintainers and stakeholders.
+- **Work since last update**: _(none)_
+- **Tests**: _(not yet run)_
+- **Next step**: Evaluate Codecov vs. self-hosted Pages for tarpaulin output and add the chosen destination to the plan.
+- **Open issues / decisions**: Decide if nightly lint (`cargo udeps`) should block merges or report informationally.
+
+### Milestone 23 – Integration & Smoke Testing _(Not started)_
+- **Summary**: run end-to-end smoke tests in CI using the real binary and helper scripts.
+- **Work since last update**: _(none)_
+- **Tests**: _(not yet run)_
+- **Next step**: Design the CI job blueprint (ports, env files, persistence toggle) and ensure scripts are idempotent for CI usage.
+- **Open issues / decisions**: Confirm acceptable runtime for integration jobs to keep the pipeline under 10 minutes.
+
+### Milestone 24 – Release Automation & Container Hardening _(Not started)_
+- **Summary**: automate Docker image publication and scan artifacts during release tags.
+- **Work since last update**: _(none)_
+- **Tests**: _(not yet run)_
+- **Next step**: Choose the vulnerability scanner (Trivy/Grype) and capture baseline run instructions in docs.
+- **Open issues / decisions**: Determine registry destination (GHCR vs. Docker Hub) and required secrets.
+
+### Milestone 25 – Changelog & Executive Reporting _(Not started)_
+- **Summary**: maintain forward-looking communication artifacts for leadership and community updates.
+- **Work since last update**: _(none)_
+- **Tests**: _(not yet run)_
+- **Next step**: Draft `CHANGELOG.md` structure and outline the executive summary content requirements.
+- **Open issues / decisions**: Decide cadence for publishing executive summaries (quarterly vs. milestone-based).
+
 > Add, update, or close milestones as the project evolves. When a milestone is completed, move it to an archive section at the bottom of this file together with any retrospective notes.
