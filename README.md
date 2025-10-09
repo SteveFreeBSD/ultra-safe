@@ -1,5 +1,19 @@
 # UltraSafe — Local Hacking Mini‑Game
 
+[![CI](https://github.com/SteveFreeBSD/ultra-safe/actions/workflows/ci.yml/badge.svg)](https://github.com/SteveFreeBSD/ultra-safe/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+## Table of contents
+
+- [Why it’s fun](#why-its-fun)
+- [Feature highlights](#feature-highlights)
+- [Quick start](#quick-start)
+- [Try the challenge](#try-the-challenge)
+- [Tooling & docs](#tooling--docs)
+- [Documentation & Workflow](#documentation--workflow)
+
+
+
 UltraSafe is a fast-paced safe‑cracking puzzle you can run locally. Each round hides a secret PIN; you race scripts (or friends) to guess it while the server streams live feedback, rate limits noisy attackers, and records bragging rights. Everything in this repo focuses on the Rust server plus the docs, tools, and packaging you need to host the challenge offline.
 
 ## Why it’s fun
