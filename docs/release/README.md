@@ -50,6 +50,15 @@ DIST_SIGN=1 DIST_SIGN_KEY=release@ultrasafe ./scripts/dist.sh
 
 This produces `ultrasafe-<version>.tar.gz.asc` alongside the archive.
 
+Share your public key so consumers can verify the signature. The repository includes `release/keys/ultrasafe-signing-publickey.asc` (ASCII-armored) for the primary maintainer; attach an updated key if you rotate credentials.
+
+To verify a release locally:
+
+```bash
+gpg --import release/keys/ultrasafe-signing-publickey.asc
+gpg --verify ultrasafe-<version>.tar.gz.asc ultrasafe-<version>.tar.gz
+```
+
 ## 5. Release Notes & Publication
 
 1. Attach the tarball, checksum, SBOM, and signature to the release.
@@ -61,4 +70,3 @@ This produces `ultrasafe-<version>.tar.gz.asc` alongside the archive.
 - Record the release details (version, commit, checksums) in the runbook/project tracker.
 - Schedule a recurring `cargo audit` run to monitor advisory updates.
 - Capture any new vendoring/third-party changes in `cargo-vet` once audits are ready.
-
