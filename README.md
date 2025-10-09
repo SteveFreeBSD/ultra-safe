@@ -1,15 +1,63 @@
 # UltraSafe — Local Hacking Mini‑Game
 
-This repository contains the UltraSafe server, supporting scripts, and documentation. The current implementation is Rust.
+UltraSafe is a fast-paced safe‑cracking puzzle you can run locally. Each round hides a secret PIN; you race scripts (or friends) to guess it while the server streams live feedback, rate limits noisy attackers, and records bragging rights. Everything in this repo focuses on the Rust server plus the docs, tools, and packaging you need to host the challenge offline.
 
-### What's Here
+## Why it’s fun
 
-- **Rust Server**: Modern, high‑performance implementation in `rust/` (current focus).
-- **Docs**: References, configuration, and runbooks under `docs/`.
-- **Scripts**: Developer utilities and a synthetic client under `scripts/`.
-- **Packaging**: `Dockerfile`, distribution scripts, and sample envs under `config/`.
+- **Puzzle loop**: tune higher/lower or bulls/cows hints, then compete to crack the round before the cooldown hits.
+- **Live feed**: Server-Sent Events announce guesses, lockdowns, and wins so spectators can follow along in real time.
+- **Operational toys**: flip feature flags, enforce traps, or enable metrics/leaderboards to keep players honest.
+- **Self-contained**: build once, run anywhere—binary, Docker image, or offline tarball.
 
-For instructions on running the Rust server and its features, see `rust/README.md`.
+## Feature highlights
+
+- Rust server with HTTP + SSE + WebSocket APIs documented in `docs/api/`.
+- Optional extras behind cargo features: GraphQL (`--features graphql`), HTTP/3 over QUIC (`--features h3`), SQLite persistence (`--features persistence_sqlite`).
+- Built-in rate limiting, trap combinations, and per-IP throttles.
+- Metrics endpoint (`/metrics`), OpenAPI spec (`/openapi.json`), and admin tooling (`/stats`, `/reset`).
+- Synthetic clients and load-test scripts for demos or CI smoke tests.
+
+## Quick start
+
+1. Install the Rust toolchain (stable) and `cargo`.
+2. Clone this repo and change into it.
+3. Build and run the server:
+
+   ```bash
+   cd rust
+   cargo run
+   ```
+
+   Defaults: `127.0.0.1:8088`, WebSocket at `/ws`, SSE at `/sse`.
+
+## Try the challenge
+
+- **Send a guess**
+
+  ```bash
+  curl -s -X POST http://127.0.0.1:8088/event \
+    -H 'Content-Type: application/json' \
+    -d '{"msg":"123456"}' | jq
+  ```
+
+- **Watch the action**
+
+  ```bash
+  ./scripts/synthetic-client.py --origin http://127.0.0.1:8088 --rate 5
+  ```
+
+  Streams SSE updates while it hammers random guesses—perfect for demos or validating rate limits.
+
+## Tooling & docs
+
+- `rust/README.md`: runtime flags, environment variables, HTTP/3/GraphQL notes.
+- `docs/`: gameplay handbook, configuration matrix, runbooks, roadmap, and milestone log.
+- `scripts/`: `check.sh` (fmt + clippy + tests), `synthetic-client.py`, profiling helpers, Docker/dist builders.
+- `config/`: sample `.env` files for dev/prod profiles.
+- `Dockerfile` + `scripts/docker-build.sh`: build a slim container image.
+- `scripts/dist.sh`: create an offline tarball with binaries, configs, and docs.
+
+If you’re digging into server internals, start with `rust/README.md` and the gameplay handbook at `docs/gameplay/handbook.md`.
 
 ## Documentation & Workflow
 
