@@ -36,7 +36,9 @@ jobs:
           cargo install cargo-deny --locked
 
       - name: Run cargo audit
-        run: cargo audit --manifest-path rust/Cargo.toml --deny warnings
+        working-directory: rust
+        run: cargo audit --deny warnings
 
       - name: Run cargo deny
-        run: cargo deny check --manifest-path rust/Cargo.toml --all-features
+        working-directory: rust
+        run: cargo deny check --all-features
