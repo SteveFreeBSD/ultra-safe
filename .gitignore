@@ -5,3 +5,7 @@ __pycache__/
 *.pyc
 web/.env*
 rust/target/
+dist/
+ultrasafe-*.tar.gz
+ultrasafe-*.tar.gz.sha256
+ultrasafe-*.tar.gz.asc

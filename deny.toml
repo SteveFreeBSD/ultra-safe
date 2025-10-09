@@ -1,0 +1,30 @@
+[advisories]
+vulnerability = "deny"
+unmaintained = "warn"
+unsound = "deny"
+yanked = "deny"
+ignore = []
+
+[licenses]
+default = "deny"
+unlicensed = "deny"
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-DFS-2016",
+  "Zlib"
+]
+exceptions = []
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

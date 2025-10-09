@@ -66,6 +66,7 @@ UltraSafe is a fast-paced safe‑cracking puzzle you can run locally. Each round
 
 - `rust/README.md`: runtime flags, environment variables, HTTP/3/GraphQL notes.
 - `docs/`: gameplay handbook, configuration matrix, runbooks, roadmap, and milestone log.
+- `docs/ARCHITECTURE.md`: high-level overview of the Rust services, state engine, and optional features.
 - `scripts/`: `check.sh` (fmt + clippy + tests), `synthetic-client.py`, profiling helpers, Docker/dist builders.
 - `config/`: sample `.env` files for dev/prod profiles.
 - `Dockerfile` + `scripts/docker-build.sh`: build a slim container image.
