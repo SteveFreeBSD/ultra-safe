@@ -44,10 +44,11 @@ jobs:
         run: cargo install cargo-tarpaulin --locked
 
       - name: Generate coverage report
+        working-directory: rust
         run: cargo tarpaulin --workspace --timeout 120 --out Xml --output-dir coverage
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v4
         with:
           name: coverage-xml
-          path: coverage
+          path: rust/coverage
