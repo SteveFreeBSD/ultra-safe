@@ -91,7 +91,7 @@ impl SqliteStore {
         if let Some(retention) = self.retention_seconds {
             if retention > 0 {
                 let tick = self.insert_counter.fetch_add(1, Ordering::Relaxed) + 1;
-                if tick % self.prune_stride == 0 {
+                if tick.is_multiple_of(self.prune_stride) {
                     let cutoff = rec.ts.saturating_sub(retention);
                     tx.execute("DELETE FROM guesses WHERE ts < ?1", params![cutoff])?;
                     ran_prune = true;
