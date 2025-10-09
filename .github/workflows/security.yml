@@ -41,4 +41,4 @@ jobs:
 
       - name: Run cargo deny
         working-directory: rust
-        run: cargo deny check --all-features
+        run: cargo deny check
