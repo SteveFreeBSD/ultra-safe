@@ -2,6 +2,7 @@
 name = "ultrasafe-rs"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 
 [features]
 # Enable HTTP/3 server based on quinn+h3
